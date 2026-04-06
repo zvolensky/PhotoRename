@@ -1,0 +1,139 @@
+"""
+PhotoRename.py
+----------------
+Small utility to rename files by their creation timestamp.
+
+Behavior:
+    - For each file in the target folder, the script constructs a target filename
+        using the file's creation time and the pattern YYYYMMDD_HHMMSS.ext.
+    - Files already named in the desired pattern are skipped.
+    - If a target filename already exists, the script appends suffixes _1, _2, etc.
+    - The script logs progress and errors to stdout so a console window (like one
+        opened by a helper .bat) can display the activity.
+
+Usage (CLI):
+    - Interactive (GUI folder picker):
+            python PhotoRename.py
+        - Non-interactive (process the given folder):
+            python PhotoRename.py "C:/path/to/folder"
+        - Dry-run example (shows planned renames, doesn't change files):
+            python PhotoRename.py "C:/path/to/folder" --dry-run
+        - Console mode (pause at end; useful when running via a .bat that opened a console):
+            python PhotoRename.py "C:/path/to/folder" --console
+
+Notes:
+    - A companion batch file `run_photorename.bat` is provided. When the batch
+        file is double-clicked, it automatically adds `--console` so the console
+        window remains visible until a key is pressed.
+    - By default the script uses the file's creation timestamp (ctime). For
+        photo files you may prefer to extract EXIF capture timestamps. This script
+        currently does not extract EXIF data.
+    - Logging is set to INFO level and printed to stdout, which is suitable for
+        console-based review or piping to log files.
+"""
+
+import os
+import datetime
+import sys
+import logging
+import argparse
+import tkinter as tk
+from tkinter import filedialog
+
+def rename_files_in_folder(folder_path, dry_run=False):
+    """Rename files in `folder_path` using creation timestamps.
+
+    Args:
+        folder_path (str): Path to folder to process.
+        dry_run (bool): If True, only log the actions that would be taken.
+
+    Notes:
+        - This function logs messages via `logging.info`/`logging.error` so
+          they are visible in the console opened by a batch script.
+        - The function uses os.path.getctime (file creation time) for the
+          timestamp. If a file already has the desired name format it is
+          skipped. Name collisions are resolved by adding a suffix.
+    """
+    for filename in os.listdir(folder_path):
+        file_path = os.path.join(folder_path, filename)
+        if os.path.isfile(file_path):
+            # Get the creation timestamp of the file.
+            try:
+                create_time = os.path.getctime(file_path)
+            except Exception as e:
+                logging.error(f"Error getting creation time for {filename}: {e}")
+                continue
+            create_datetime = datetime.datetime.fromtimestamp(create_time)
+            
+            # Format the new filename using creation date.
+            new_filename_base = create_datetime.strftime("%Y%m%d_%H%M%S")
+            file_extension = os.path.splitext(filename)[1]  # keep the dot (e.g., ".txt")
+            new_filename = new_filename_base + file_extension
+            new_file_path = os.path.join(folder_path, new_filename)
+            
+            # If the current filename already equals the desired filename, skip renaming.
+            # Use normcase+abspath to avoid false positives due to casing on Windows or different path forms.
+            if os.path.normcase(os.path.abspath(file_path)) == os.path.normcase(os.path.abspath(new_file_path)):
+                logging.info(f"Skipped: {filename} already matches desired format")
+                continue
+
+            # Resolve filename collisions by appending a suffix.
+            suffix = 1
+            while os.path.exists(new_file_path):
+                new_filename = f"{new_filename_base}_{suffix}{file_extension}"
+                new_file_path = os.path.join(folder_path, new_filename)
+                suffix += 1
+            
+            try:
+                if dry_run:
+                    logging.info(f"Would rename: {filename} -> {new_filename}")
+                else:
+                    os.rename(file_path, new_file_path)
+                    logging.info(f"Renamed: {filename} -> {new_filename}")
+            except Exception as e:
+                logging.error(f"Error renaming {filename}: {e}")
+
+def main():
+    parser = argparse.ArgumentParser(description="Rename files in a folder based on creation timestamps.")
+    parser.add_argument("folder", nargs="?", help="Folder path to process. If omitted, a folder picker is shown.")
+    parser.add_argument("--dry-run", action="store_true", help="Show what would be renamed, but don't actually rename files.")
+    parser.add_argument("--console", action="store_true", help="Run in console mode and pause at the end (useful when run from a batch file).")
+    args = parser.parse_args()
+
+    # Configure logging to write to stdout so it appears in the console opened by the .bat file.
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logging.root.handlers = []
+    logging.root.addHandler(handler)
+    logging.root.setLevel(logging.INFO)
+
+    folder = args.folder
+    if not folder:
+        # Hide the root Tkinter window.
+        root = tk.Tk()
+        root.withdraw()
+        folder = filedialog.askdirectory(title="Select Folder to Rename Files")
+
+    if folder:
+        logging.info(f"Processing files in folder: {folder}\n")
+        rename_files_in_folder(folder, dry_run=args.dry_run)
+    else:
+        logging.info("No folder selected.")
+
+    if args.console:
+        # Wait for any key (Windows) or Enter (other platforms) so the console doesn't close.
+        try:
+            if sys.platform.startswith('win'):
+                # Use msvcrt to read a single key (any key) on Windows.
+                import msvcrt
+                logging.info('\nProcessing finished. Press any key to continue...')
+                msvcrt.getch()
+            else:
+                input('\nProcessing finished. Press Enter to continue...')
+        except Exception:
+            # If there is no console to read from, ignore and exit.
+            pass
+
+
+if __name__ == "__main__":
+    main()
