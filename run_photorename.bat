@@ -39,22 +39,37 @@ setlocal
 set "SCRIPT_DIR=%~dp0"
 set "SCRIPT_PATH=%SCRIPT_DIR%PhotoRename.py"
 
-REM Prefer local virtualenv Python if available (.venv\Scripts\python.exe), otherwise py, otherwise python, otherwise the fallback path.
+REM Prefer a working local virtualenv Python. A venv can remain on disk after
+REM its base interpreter is removed, so verify it starts before selecting it.
+REM Otherwise use py, then python, then the explicit fallback path.
+set "PY="
 if exist "%SCRIPT_DIR%\.venv\Scripts\python.exe" (
-    set "PY=%SCRIPT_DIR%\.venv\Scripts\python.exe"
-) else (
+    "%SCRIPT_DIR%\.venv\Scripts\python.exe" --version >nul 2>&1
+    if not errorlevel 1 set "PY=%SCRIPT_DIR%\.venv\Scripts\python.exe"
+)
+
+if not defined PY (
     where py.exe >nul 2>&1
     if %ERRORLEVEL%==0 (
-        set "PY=py -3"
-    ) else (
-        where python.exe >nul 2>&1
-        if %ERRORLEVEL%==0 (
-            set "PY=python"
-        ) else (
-            set "PY=C:\Python313\python.exe"
-        )
+        py -3 --version >nul 2>&1
+        if not errorlevel 1 set "PY=py -3"
     )
 )
+
+if not defined PY (
+    where python.exe >nul 2>&1
+    if %ERRORLEVEL%==0 set "PY=python"
+)
+
+if not defined PY (
+    if exist "C:\Python313\python.exe" set "PY=C:\Python313\python.exe"
+)
+
+if not defined PY (
+    echo ERROR: No working Python interpreter was found.
+    pause
+    exit /b 9009
+    )
 
 REM Pass any args provided to the script (folder path/flags). If no args were provided, keep the folder prompt behavior.
 set "ARGS=%*"
