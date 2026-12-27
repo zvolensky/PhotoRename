@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from photoarchive_daily_transfer import ProductionExecutionDisabled
-from photoarchive_transfer_config import load_daily_config, run_daily_transfer_config
+from photoarchive_transfer_config import load_daily_config, plan_daily_transfer_config, run_daily_transfer_config
 from photoarchive_transfer_execute import MARKER
 
 
@@ -60,6 +60,26 @@ class DailyTransferTests(unittest.TestCase):
             path=root/"production.json";path.write_text(json.dumps(config),encoding="utf-8")
             self.assertEqual(load_daily_config(path)["authorization"]["mode"],"production")
             with self.assertRaises(ProductionExecutionDisabled):run_daily_transfer_config(path)
+
+    def test_bounded_production_execution_requires_verified_backup_and_uses_pre_tag_history_for_retry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);source=root/"source";archive=root/"archive";videos=root/"videos";backup=root/"backup";logs=root/"logs"
+            for folder in (source,archive,videos,backup,logs):folder.mkdir()
+            tagger=root/"fake_tag_faces.py";tagger.write_text("import sys\nfrom pathlib import Path\np=Path(sys.argv[1]); p.write_bytes(p.read_bytes()+b'TAG')\n",encoding="utf-8")
+            item=source/"IMG_20261215_175527.jpg";original=b"production-image";item.write_bytes(original)
+            config={"archive_uuid":"production-archive","source_root":str(source),"archive_root":str(archive),"video_root":str(videos),"backup_root":str(backup),"synthetic_test_root":"unused","plan_location":str(logs/"plan.json"),"operations_log":str(logs/"operations.jsonl"),"production_approval_reference":"phase-4.4h-test","authorization":{"mode":"production","execution_enabled":True,"allow_source_deletion":True,"supervised_max_files":1,"allowed_source_relative_paths":[item.name]},"tagging":{"python_executable":sys.executable,"script_path":str(tagger)},"notification":{"mode":"simulated","output_path":str(logs/"email.json")}}
+            path=root/"production.json";path.write_text(json.dumps(config),encoding="utf-8")
+            summary=run_daily_transfer_config(path)
+            self.assertFalse(item.exists())
+            copied=archive/"2026"/"2026-12-001-15.jpg";self.assertTrue(copied.is_file())
+            success=next(event for event in summary["events"] if event["outcome"]=="succeeded")
+            backup_info=success["evidence"]["verified_backup"]
+            self.assertEqual(Path(backup_info["path"]).read_bytes(),original)
+            self.assertNotEqual(success["evidence"]["verified_transfer_hash_sha256"],summary["post_tag_observations"][0]["destination"]["sha256"])
+            item.write_bytes(original)
+            config["authorization"]["execution_enabled"]=False;path.write_text(json.dumps(config),encoding="utf-8")
+            retry=plan_daily_transfer_config(path)["plan"][0]
+            self.assertEqual(retry["duplicate_content"]["kind"],"sha256_exact_pre_tag_history")
 
 
 if __name__=="__main__":

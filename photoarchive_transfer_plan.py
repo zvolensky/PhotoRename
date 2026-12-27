@@ -81,7 +81,7 @@ def _full_event(operation_log,record,transaction_id,outcome="planned",reason=Non
     event=operation_log.OperationEvent(str(uuid.uuid4()),transaction_id,dt.datetime.now(dt.timezone.utc),"PhotoRename/transfer-plan",operation_log.OperationType.PROPOSE_NAME,operation_log.Outcome(outcome),source=source,destination=destination,evidence={"plan_only":True,"physical_transfer_occurred":False,"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"reason":reason})
     event.validate(); return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":event.transaction_id,"correlation_id":correlation_id,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":event.operation_type.value,"outcome":event.outcome.value,"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":destination.observed_path,"sha256":destination.sha256,"size":destination.size,"unavailable_reason":destination.unavailable_reason},"evidence":dict(event.evidence)}
 
-def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_id:str|None=None)->list[dict[str,Any]]:
+def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_id:str|None=None,trusted_transfer_hashes:dict[str,str]|None=None)->list[dict[str,Any]]:
     core,error=_core(); source,root=Path(source_folder),Path(archive_root)
     transaction_id=transaction_id or str(uuid.uuid4())
     try:uuid.UUID(transaction_id)
@@ -106,6 +106,8 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
         if inventory is None:record["validation_results"].append(status);results.append(record);continue
         if status=="new_destination_folder":record["validation_results"].append("new_annual_destination_folder")
         if digest in known:record["duplicate_content"]={"destination_path":known[digest],"kind":"sha256_exact"};record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
+        if trusted_transfer_hashes and digest in trusted_transfer_hashes:
+            record["duplicate_content"]={"destination_path":trusted_transfer_hashes[digest],"kind":"sha256_exact_pre_tag_history"};record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
         parsed=filenames.FilenameParser().parse(path.name); bucket=sequence.SequenceBucket(archive_id,historical.year,historical.month)
         try:
             if parsed.is_finalized_name and parsed.historical_year==historical.year and parsed.display_month==historical.month:

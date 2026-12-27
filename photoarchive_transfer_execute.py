@@ -11,6 +11,26 @@ MARKER=".photoarchive_synthetic_test_root"
 def _inside(path,root):
     try:Path(path).resolve().relative_to(Path(root).resolve());return True
     except ValueError:return False
+
+def _has_reparse_ancestor(path):
+    current=Path(path).resolve()
+    for candidate in (current,*current.parents):
+        try:
+            if candidate.exists() and candidate.is_symlink():return True
+            if candidate.exists() and bool(candidate.stat().st_file_attributes & 0x400):return True
+        except OSError:return True
+    return False
+
+def _verified_backup(source,backup_root,transaction_id,correlation_id,hashes):
+    root=Path(backup_root)
+    if _has_reparse_ancestor(root):raise RuntimeError("backup root contains a reparse point")
+    target=root/transaction_id/correlation_id/Path(source).name
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if target.exists():raise FileExistsError("backup destination already exists")
+    with Path(source).open("rb") as incoming,target.open("xb") as outgoing:
+        shutil.copyfileobj(incoming,outgoing);outgoing.flush();os.fsync(outgoing.fileno())
+    digest,size=hashes.sha256_file(target)
+    return target,digest,size
 @contextmanager
 def _lock(root):
     path=Path(root)/".photoarchive_transfer.lock";fd=None
@@ -23,7 +43,7 @@ def _event(ops,record,tx,outcome,reason=None,pilot=False):
     source=ops.FileEvidence(record.get("source_path"),None,record.get("transfer_hash_sha256"),record.get("transfer_size_bytes"),"source unavailable" if not record.get("source_path") else None)
     dest=ops.FileEvidence(record.get("destination_path"),None,record.get("transfer_hash_sha256") if outcome=="succeeded" else None,record.get("transfer_size_bytes") if outcome=="succeeded" else None,"not published" if outcome!="succeeded" else None)
     core="blocked" if outcome=="deferred" else outcome
-    event=ops.OperationEvent(str(uuid.uuid4()),tx,datetime.now(timezone.utc),"PhotoRename/transfer-execute",ops.OperationType.COPY,ops.Outcome(core),source=source,destination=dest,evidence={"verified_transfer_hash_sha256":record.get("transfer_hash_sha256"),"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"media_kind":record.get("media_kind","image"),"pilot":pilot,"face_recognition":"preserved_external_responsibility","notification":"preserved_external_responsibility","reason":reason})
+    event=ops.OperationEvent(str(uuid.uuid4()),tx,datetime.now(timezone.utc),"PhotoRename/transfer-execute",ops.OperationType.COPY,ops.Outcome(core),source=source,destination=dest,evidence={"verified_transfer_hash_sha256":record.get("transfer_hash_sha256"),"postprocessing_hash_sha256":None,"verified_backup":record.get("backup_evidence"),"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"media_kind":record.get("media_kind","image"),"pilot":pilot,"face_recognition":"preserved_external_responsibility","notification":"preserved_external_responsibility","reason":reason})
     event.validate();return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":tx,"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":"copy","outcome":event.outcome.value,"execution_outcome":("pilot_succeeded" if pilot and outcome=="succeeded" else outcome),"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":dest.observed_path,"sha256":dest.sha256,"size":dest.size,"unavailable_reason":dest.unavailable_reason},"evidence":dict(event.evidence)}
 def _append(path,event):
     if path:
@@ -44,13 +64,21 @@ def recover_interrupted(archive_root,synthetic_root,transaction_id=None):
     pattern=f".photoarchive-transfer-{transaction_id}-*.tmp" if transaction_id else ".photoarchive-transfer-*.tmp";removed=[]
     for temp in root.rglob(pattern):temp.unlink();removed.append(str(temp))
     return removed
-def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,retain_sources=False,transaction_id=None,destination_roots=None,allow_videos=False):
+def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,retain_sources=False,transaction_id=None,destination_roots=None,allow_videos=False,execution_mode="pilot",backup_root=None,source_roots=None):
     core,error=_core();root,guard=Path(archive_root),Path(synthetic_root);tx=transaction_id or str(uuid.uuid4())
     if error:return [{"transaction_id":tx,"execution_outcome":"deferred","reason":error}]
     try:uuid.UUID(tx)
     except (ValueError,TypeError,AttributeError):raise ValueError("transaction_id must be a UUID")
     destinations=[Path(value) for value in (destination_roots or [root])]
-    if not (guard/MARKER).is_file() or not _inside(root,guard) or any(not _inside(r.get("source_path","."),guard) or (r.get("destination_path") is not None and not any(_inside(r["destination_path"],allowed) for allowed in destinations)) for r in plan):raise ValueError("execution is restricted to marked synthetic roots and configured containment")
+    sources=[Path(value) for value in (source_roots or [guard])]
+    if execution_mode=="pilot":
+        if not (guard/MARKER).is_file() or not _inside(root,guard) or any(not _inside(r.get("source_path","."),guard) or (r.get("destination_path") is not None and not any(_inside(r["destination_path"],allowed) for allowed in destinations)) for r in plan):raise ValueError("execution is restricted to marked synthetic roots and configured containment")
+    elif execution_mode=="production":
+        if retain_sources is False and not backup_root:raise ValueError("production source cleanup requires a verified backup root")
+        critical=[root,*destinations,Path(backup_root)] if backup_root else [root,*destinations]
+        if any(_has_reparse_ancestor(item) for item in critical):raise ValueError("production roots may not contain reparse points")
+        if any(not any(_inside(r.get("source_path","."),allowed) for allowed in sources) or (r.get("destination_path") is not None and not any(_inside(r["destination_path"],allowed) for allowed in destinations)) for r in plan):raise ValueError("production source or destination escapes configured containment")
+    else:raise ValueError("unknown execution mode")
     try:
         _prepare_log(events_path)
     except OSError as exc:
@@ -62,7 +90,7 @@ def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,reta
         with _lock(root):
             for record in plan:
                 is_video=record.get("media_kind")=="video"
-                if not record.get("proposed_filename") or record.get("duplicate_content") or (is_video and not allow_videos):
+                if not record.get("execution_approved",True) or not record.get("proposed_filename") or record.get("duplicate_content") or (is_video and not allow_videos):
                     add(record,"deferred","record requires review or existing video workflow");continue
                 source,destination=Path(record["source_path"]),Path(record["destination_path"]);add(record,"started")
                 temporary=None
@@ -77,7 +105,12 @@ def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,reta
                     os.link(temporary,destination);temporary.unlink();temporary=None
                     if hashes.sha256_file(destination)!=(digest,size):raise RuntimeError("final publication verification failed")
                     # A second check closes the window between copy verification and source removal.
-                    if not retain_sources and hashes.sha256_file(source)!=(digest,size):raise RuntimeError("source changed before removal")
+                    if not retain_sources:
+                        if hashes.sha256_file(source)!=(digest,size):raise RuntimeError("source changed before removal")
+                        if execution_mode=="production":
+                            backup,backup_digest,backup_size=_verified_backup(source,backup_root,tx,record.get("correlation_id",uuid.uuid4().hex),hashes)
+                            if (backup_digest,backup_size)!=(digest,size):raise RuntimeError("verified backup mismatch")
+                            record["backup_evidence"]={"path":str(backup),"sha256":backup_digest,"size":backup_size}
                     if not retain_sources:source.unlink()
                     add(record,"succeeded")
                 except Exception as exc:

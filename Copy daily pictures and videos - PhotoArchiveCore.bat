@@ -8,8 +8,9 @@ if "%~2"=="" goto :usage
 py -3 "%~dp0PhotoRename.py" --run-daily-transfer-config "%~2"
 exit /b %ERRORLEVEL%
 :production
-echo Production execution is disabled pending separate authorization.
-exit /b 3
+if "%~2"=="" goto :usage
+py -3 "%~dp0PhotoRename.py" --run-daily-transfer-config "%~2"
+exit /b %ERRORLEVEL%
 :usage
 echo Usage: "%~nx0" /pilot "C:\path\to\pilot-config.json"
 echo Pilot configuration may simulate verified deletion only inside a marked disposable root.

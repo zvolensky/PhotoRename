@@ -28,9 +28,13 @@ notification records. The verified transfer hash remains separate from the post-
 
 `transfer_production_config.example.json` documents the intended roots, established tagging
 interpreter, and SMTP credential-file location without exposing values. Its
-`execution_enabled: false` setting is mandatory. The executable batch rejects `/production`, and
-the Python runner rejects production configurations before inspecting sources, credentials, or
-destinations.
+`execution_enabled: false` is the safe default. With it set, the Python runner rejects production
+execution before inspecting sources, credentials, or destinations. A separately approved supervised
+run must set it to `true`, provide a non-empty approval reference, a non-overlapping durable backup
+root, `allow_source_deletion: true`, and an explicit allow-list of one to three source-relative
+paths. Every source is copied to the backup root and hash/size-verified before it can be removed.
+The original batch remains untouched and the scheduled task must not be switched without separate
+approval.
 
 ## Deployment and rollback
 

@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import uuid
 from pathlib import Path
-from photoarchive_transfer_execute import execute_transfer_plan
+from photoarchive_transfer_execute import _has_reparse_ancestor, execute_transfer_plan
 from photoarchive_transfer_plan import plan_transfer, write_transfer_plan
-from photoarchive_daily_transfer import ProductionExecutionDisabled, run_daily_transfer
+from photoarchive_daily_transfer import ProductionExecutionDisabled, prepare_daily_plan, run_daily_transfer
 
 REQUIRED={"archive_uuid","source_root","archive_root","plan_location","operations_log","synthetic_test_root","authorization"}
 DAILY_REQUIRED=REQUIRED|{"video_root","tagging","notification"}
@@ -40,7 +40,22 @@ def load_daily_config(path):
     if not isinstance(value.get("tagging"),dict) or not isinstance(value.get("notification"),dict):raise ValueError("tagging and notification configurations are required")
     if not isinstance(value.get("archive_uuid"),str) or not value["archive_uuid"].strip():raise ValueError("archive_uuid must be an approved persistent archive identity")
     if mode=="production":
-        if value["authorization"].get("execution_enabled") is not False:raise ValueError("production configuration must explicitly set execution_enabled to false")
+        enabled=value["authorization"].get("execution_enabled")
+        if enabled is not False and enabled is not True:raise ValueError("production configuration must explicitly set execution_enabled")
+        if enabled is True:
+            required={"backup_root","production_approval_reference"}
+            if required-set(value):raise ValueError(f"production execution configuration missing: {sorted(required-set(value))}")
+            roots=(value["source_root"],value["archive_root"],value["video_root"],value["backup_root"])
+            if any(not Path(root).is_dir() for root in roots):raise ValueError("production source, archive, video, and backup roots must exist")
+            if any(_has_reparse_ancestor(root) for root in roots):raise ValueError("production roots may not contain reparse points")
+            if any(_inside(first,second) or _inside(second,first) for index,first in enumerate(roots) for second in roots[index+1:]):raise ValueError("production roots must not overlap")
+            for location in (value["plan_location"],value["operations_log"]):
+                parent=Path(location).parent
+                if not parent.is_dir() or _has_reparse_ancestor(parent) or any(_inside(location,root) for root in roots):raise ValueError("production plan and log locations must be durable, external directories")
+            if value["authorization"].get("allow_source_deletion") is not True:raise ValueError("production cleanup requires explicit allow_source_deletion true")
+            allowed=value["authorization"].get("allowed_source_relative_paths")
+            maximum=value["authorization"].get("supervised_max_files")
+            if not isinstance(allowed,list) or not isinstance(maximum,int) or not 1<=maximum<=3 or not 1<=len(allowed)<=maximum:raise ValueError("production execution requires an explicit 1..3 file supervised bound")
         return value
     guard=Path(value["synthetic_test_root"])
     if not (guard/".photoarchive_synthetic_test_root").is_file():raise ValueError("pilot configuration requires a marked synthetic_test_root")
@@ -63,6 +78,11 @@ def run_pilot_config(path):
 
 def run_daily_transfer_config(path):
     config=load_daily_config(path)
-    if config["authorization"]["mode"]=="production":
+    if config["authorization"]["mode"]=="production" and config["authorization"].get("execution_enabled") is not True:
         raise ProductionExecutionDisabled("production execution is disabled pending separate authorization")
     return run_daily_transfer(config)
+
+def plan_daily_transfer_config(path):
+    config=load_daily_config(path)
+    transaction_id, plan_path, plan=prepare_daily_plan(config)
+    return {"transaction_id":transaction_id,"plan_path":str(plan_path),"plan":plan}

@@ -82,6 +82,61 @@ def _append_proposals(path: str, plan: list[dict[str, Any]]) -> None:
             _append(path, event)
 
 
+def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str, str]:
+    """Use prior verified pre-tag hashes only when their destination remains in this archive."""
+    trusted: dict[str, str] = {}
+    directory = Path(log_directory)
+    if not directory.is_dir():
+        return trusted
+    for log in directory.glob("*.jsonl"):
+        try:
+            for line in log.read_text(encoding="utf-8").splitlines():
+                item = json.loads(line)
+                digest = item.get("evidence", {}).get("verified_transfer_hash_sha256")
+                destination = item.get("destination", {}).get("path")
+                if item.get("outcome") == "succeeded" and isinstance(digest, str) and destination and _inside(destination, archive_root):
+                    trusted[digest] = destination
+        except (OSError, ValueError):
+            continue
+    return trusted
+
+
+def prepare_daily_plan(config: dict[str, Any]) -> tuple[str, Path, list[dict[str, Any]]]:
+    """Create a transaction-specific, non-mutating plan for pilot or production review."""
+    transaction_id = str(uuid.uuid4())
+    source_root, archive_root, video_root = config["source_root"], config["archive_root"], config["video_root"]
+    trusted = _trusted_transfer_hashes(str(Path(config["operations_log"]).parent), archive_root)
+    plan = [record for record in plan_transfer(source_root, archive_root, config["archive_uuid"], transaction_id, trusted)
+            if Path(record.get("source_path", "")).suffix.casefold() not in VIDEO_EXTENSIONS]
+    for record in plan:
+        record["media_kind"] = "image"
+    plan.extend(plan_videos(source_root, video_root, transaction_id))
+    plan_path = Path(config["plan_location"]).with_name(f"{Path(config['plan_location']).stem}.{transaction_id}.json")
+    write_transfer_plan(plan_path, plan)
+    return transaction_id, plan_path, plan
+
+
+def _apply_supervised_limit(plan: list[dict[str, Any]], authorization: dict[str, Any]) -> None:
+    allowed = authorization.get("allowed_source_relative_paths")
+    maximum = int(authorization.get("supervised_max_files", 0))
+    if not isinstance(allowed, list) or not 1 <= maximum <= 3 or len(allowed) > maximum:
+        raise ValueError("production execution requires 1..3 explicitly allowed source-relative paths")
+    allowed_set = set(allowed)
+    selected = 0
+    for record in plan:
+        eligible = bool(record.get("proposed_filename")) and not record.get("duplicate_content") and record.get("source_relative_path") in allowed_set
+        if eligible and selected < maximum:
+            record["execution_approved"] = True; selected += 1
+        else:
+            record["execution_approved"] = False
+            if record.get("source_relative_path") in allowed_set and not eligible:
+                record["validation_results"].append("explicit_selection_is_not_eligible")
+            elif record.get("proposed_filename") and not record.get("duplicate_content"):
+                record["validation_results"].append("outside_supervised_limit")
+    if selected != len(allowed_set):
+        raise ValueError("one or more explicitly allowed files are unavailable, duplicate, colliding, or uncertain")
+
+
 def _integrity_event(execution_event: dict[str, Any], transaction_id: str, post_hash: str | None, post_size: int | None,
                      status: str, details: dict[str, Any]) -> dict[str, Any]:
     core, error = _core()
@@ -168,28 +223,26 @@ def _notification_event(transaction_id: str, outcome: str, notification: dict[st
 
 
 def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
-    """Execute pilot only. Production is rejected before inspecting source or credentials."""
+    """Execute a pilot or separately authorized, bounded production transfer."""
     authorization = config["authorization"]
-    if authorization["mode"] == "production":
+    if authorization["mode"] == "production" and authorization.get("execution_enabled") is not True:
         raise ProductionExecutionDisabled("production execution is disabled pending separate authorization")
-    transaction_id = str(uuid.uuid4())
-    source_root, archive_root, video_root = config["source_root"], config["archive_root"], config["video_root"]
-    plan = [record for record in plan_transfer(source_root, archive_root, config["archive_uuid"], transaction_id)
-            if Path(record.get("source_path", "")).suffix.casefold() not in VIDEO_EXTENSIONS]
-    for record in plan:
-        record["media_kind"] = "image"
-    plan.extend(plan_videos(source_root, video_root, transaction_id))
-    plan_path = Path(config["plan_location"]).with_name(f"{Path(config['plan_location']).stem}.{transaction_id}.json")
-    write_transfer_plan(plan_path, plan)
+    transaction_id, plan_path, plan = prepare_daily_plan(config)
+    if authorization["mode"] == "production":
+        _apply_supervised_limit(plan, authorization)
+        write_transfer_plan(plan_path, plan)
     _append_proposals(config["operations_log"], plan)
     simulate_deletion = bool(authorization.get("simulate_verified_source_deletion", False))
+    source_root, archive_root, video_root = config["source_root"], config["archive_root"], config["video_root"]
+    delete_sources = authorization["mode"] == "production" or simulate_deletion
     events = execute_transfer_plan(plan, archive_root, config["synthetic_test_root"], config["operations_log"],
-                                   retain_sources=not simulate_deletion, transaction_id=transaction_id,
-                                   destination_roots=[archive_root, video_root], allow_videos=True)
+                                   retain_sources=not delete_sources, transaction_id=transaction_id,
+                                   destination_roots=[archive_root, video_root], allow_videos=True,
+                                   execution_mode=authorization["mode"], backup_root=config.get("backup_root"),source_roots=[source_root])
     observations = run_face_tagging(events, transaction_id, config["tagging"], config["operations_log"])
     summary = {"transaction_id": transaction_id, "mode": authorization["mode"], "plan_path": str(plan_path),
                "events": events, "post_tag_observations": observations,
-               "source_deletion": "simulated_verified_disposable_only" if simulate_deletion else "retained"}
+               "source_deletion": "production_verified_backup_then_cleanup" if authorization["mode"] == "production" else ("simulated_verified_disposable_only" if simulate_deletion else "retained")}
     try:
         summary["notification"] = send_summary(summary, config["notification"])
     except Exception as exc:
