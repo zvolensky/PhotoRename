@@ -114,3 +114,9 @@ Core-compatible proposal events with `outcome: planned`, `shadow_only: true`, an
 `physical_rename_occurred: false`; those records never assert a completed rename. If the library
 is absent or not exactly v0.1.1, shadow mode reports that validation result and leaves normal
 PhotoRename behavior unaffected.
+
+## Transfer planning
+
+See [TRANSFER_PLANNING.md](TRANSFER_PLANNING.md) for the read-only
+`--plan-transfer` preflight interface and the proposed future transfer integration. It is not
+connected to `Copy daily pictures and videos.bat` and cannot publish or clean up media.

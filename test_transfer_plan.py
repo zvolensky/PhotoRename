@@ -1,0 +1,62 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from photoarchive_transfer_plan import extract_capture_evidence, plan_transfer
+
+
+def jpeg_with_datetime(value="2025:12:31 23:59:58"):
+    raw = value.encode("ascii") + b"\0"
+    tiff = struct.pack("<2sHIH", b"II", 42, 8, 1)
+    tiff += struct.pack("<HHII", 0x0132, 2, len(raw), 26) + struct.pack("<I", 0) + raw
+    return b"\xff\xd8" + b"Exif\x00\x00" + tiff
+
+
+class TransferPlanTests(unittest.TestCase):
+    def _folder(self, root, year):
+        path = Path(root) / str(year); path.mkdir(parents=True, exist_ok=True); return path
+
+    def test_year_boundary_metadata_and_camera_filename_plan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / "source"; archive = root / "archive"; source.mkdir()
+            (source / "phone.jpg").write_bytes(jpeg_with_datetime())
+            (source / "20260101_010203.jpg").write_bytes(b"camera")
+            (self._folder(archive, 2025) / "2025-12-002-UNK.jpg").write_bytes(b"existing")
+            self._folder(archive, 2026)
+            plan = plan_transfer(str(source), str(archive), "synthetic-archive")
+            by_name = {item["source_filename"]: item for item in plan}
+            self.assertEqual(by_name["phone.jpg"]["destination_year"], 2025)
+            self.assertEqual(by_name["phone.jpg"]["proposed_filename"], "2025-12-003-31.jpg")
+            self.assertEqual(by_name["20260101_010203.jpg"]["destination_year"], 2026)
+            self.assertEqual(by_name["20260101_010203.jpg"]["proposed_filename"], "2026-01-001-01.jpg")
+            self.assertEqual(by_name["phone.jpg"]["operation_event"]["outcome"], "planned")
+            self.assertIsNone(by_name["phone.jpg"]["postprocessing_hash_sha256"])
+            self.assertEqual((source / "phone.jpg").read_bytes(), jpeg_with_datetime())
+
+    def test_uncertain_duplicate_missing_inventory_and_video_require_review(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / "source"; archive = root / "archive"; source.mkdir(); archive.mkdir()
+            (source / "unknown.jpg").write_bytes(b"unknown")
+            (source / "20250102.jpg").write_bytes(b"duplicate")
+            (source / "movie.mp4").write_bytes(b"video")
+            destination = self._folder(archive, 2025); (destination / "old.jpg").write_bytes(b"duplicate")
+            plan = plan_transfer(str(source), str(archive), "synthetic-archive")
+            by_name = {item["source_filename"]: item for item in plan}
+            self.assertIn("uncertain_date_requires_review", by_name["unknown.jpg"]["validation_results"])
+            self.assertEqual(by_name["20250102.jpg"]["duplicate_content"]["kind"], "sha256_exact")
+            self.assertIn("video_handling_remains_existing_transfer_workflow", by_name["movie.mp4"]["validation_results"])
+            (source / "20260102.jpg").write_bytes(b"new")
+            missing = {item["source_filename"]: item for item in plan_transfer(str(source), str(archive), "synthetic-archive")}["20260102.jpg"]
+            self.assertIn("destination inventory unavailable", missing["validation_results"][1])
+
+    def test_capture_evidence_does_not_treat_filesystem_time_as_capture(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "photo.jpg"; path.write_bytes(jpeg_with_datetime("2024:02:29 12:00:00"))
+            from photoarchive_core import filenames
+            evidence = extract_capture_evidence(path, filenames)
+            self.assertEqual(evidence["capture_metadata"]["year"], 2024)
+            self.assertFalse(evidence["filesystem_creation_time_is_capture_evidence"])
+
+
+if __name__ == "__main__": unittest.main()

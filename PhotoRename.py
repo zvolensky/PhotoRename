@@ -33,6 +33,7 @@ Notes:
 """
 
 import os
+import json
 import datetime
 import sys
 import logging
@@ -40,6 +41,7 @@ import argparse
 import tkinter as tk
 from tkinter import filedialog
 from photoarchive_shadow import format_comparisons, shadow_compare
+from photoarchive_transfer_plan import plan_transfer, write_transfer_plan
 
 def rename_files_in_folder(folder_path, dry_run=False):
     """Rename files in `folder_path` using creation timestamps.
@@ -102,6 +104,10 @@ def main():
     parser.add_argument("--shadow-core", action="store_true", help="Read-only PhotoArchiveCore comparison; never renames files.")
     parser.add_argument("--shadow-archive-inventory", help="Required JSON inventory/reservation context for Core sequence allocation.")
     parser.add_argument("--shadow-events-dir", help="Optional external directory for shadow proposal-event records.")
+    parser.add_argument("--plan-transfer", help="Read-only source folder for automated-transfer planning; never transfers media.")
+    parser.add_argument("--transfer-archive-root", help="Existing archive root; only proposed annual folders are inspected.")
+    parser.add_argument("--transfer-archive-id", help="Persistent archive UUID/identity required for Core allocation.")
+    parser.add_argument("--transfer-plan-output", help="Optional JSON file for a non-mutating transfer plan.")
     args = parser.parse_args()
 
     # Configure logging to write to stdout so it appears in the console opened by the .bat file.
@@ -110,6 +116,13 @@ def main():
     logging.root.handlers = []
     logging.root.addHandler(handler)
     logging.root.setLevel(logging.INFO)
+
+    if args.plan_transfer:
+        plan = plan_transfer(args.plan_transfer, args.transfer_archive_root or "", args.transfer_archive_id or "")
+        logging.info(json.dumps(plan, sort_keys=True))
+        if args.transfer_plan_output:
+            write_transfer_plan(args.transfer_plan_output, plan)
+        return
 
     folder = args.folder
     if not folder:
