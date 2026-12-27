@@ -7,6 +7,7 @@ import smtplib
 import subprocess
 import uuid
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
@@ -194,15 +195,29 @@ def send_summary(summary: dict[str, Any], notification: dict[str, Any]) -> dict[
         return {"mode": mode, "outcome": "disabled"}
     credentials = Path(notification["credentials_path"])
     settings: dict[str, str] = {}
-    for line in credentials.read_text(encoding="utf-8").splitlines():
+    # Existing Optimum credential files may carry a UTF-8 BOM.  utf-8-sig
+    # accepts both BOM and ordinary UTF-8 without changing credential values.
+    for line in credentials.read_text(encoding="utf-8-sig").splitlines():
         if "=" in line and not line.lstrip().startswith("#"):
             key, value = line.split("=", 1); settings[key.strip()] = value.strip()
     required = ("OPTIMUM_SMTP_HOST", "OPTIMUM_SMTP_PORT", "OPTIMUM_USERNAME", "OPTIMUM_PASSWORD")
     if any(not settings.get(key) for key in required):
         raise ValueError("SMTP credential configuration is incomplete")
-    with smtplib.SMTP(settings["OPTIMUM_SMTP_HOST"], int(settings["OPTIMUM_SMTP_PORT"]), timeout=30) as smtp:
+    port = int(settings["OPTIMUM_SMTP_PORT"])
+    if not 1 <= port <= 65535:
+        raise ValueError("SMTP port is invalid")
+    failures = any(event.get("outcome") == "failed" for event in summary.get("events", []))
+    status = "ERRORS" if failures else "OK"
+    is_test = bool(summary.get("notification_test"))
+    message = EmailMessage()
+    message["From"] = notification["from"]
+    message["To"] = notification["to"]
+    message["Subject"] = f"PhotoArchiveCore Daily Media Transfer [{status}]" + (" [TEST]" if is_test else "")
+    preamble = "This is a standalone SMTP transport test only; no media workflow was run.\n\n" if is_test else ""
+    message.set_content(preamble + "PhotoArchiveCore daily media transfer summary:\n\n" + json.dumps(summary, indent=2, sort_keys=True))
+    with smtplib.SMTP(settings["OPTIMUM_SMTP_HOST"], port, timeout=30) as smtp:
         smtp.starttls(); smtp.login(settings["OPTIMUM_USERNAME"], settings["OPTIMUM_PASSWORD"])
-        smtp.sendmail(notification["from"], [notification["to"]], json.dumps(summary, indent=2))
+        smtp.send_message(message)
     return {"mode": mode, "outcome": "sent"}
 
 

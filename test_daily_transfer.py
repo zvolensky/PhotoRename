@@ -3,13 +3,62 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from photoarchive_daily_transfer import ProductionExecutionDisabled
+from photoarchive_daily_transfer import ProductionExecutionDisabled, send_summary
 from photoarchive_transfer_config import load_daily_config, plan_daily_transfer_config, run_daily_transfer_config
 from photoarchive_transfer_execute import MARKER
 
 
 class DailyTransferTests(unittest.TestCase):
+
+    def test_smtp_summary_accepts_bom_and_plain_utf8_credentials_with_secure_meaningful_message(self):
+        class FakeSMTP:
+            instances = []
+
+            def __init__(self, host, port, timeout):
+                self.host, self.port, self.timeout = host, port, timeout
+                self.started_tls = False
+                self.login_values = None
+                self.message = None
+                self.__class__.instances.append(self)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def starttls(self):
+                self.started_tls = True
+
+            def login(self, username, password):
+                self.login_values = (username, password)
+
+            def send_message(self, message):
+                self.message = message
+
+        text = "OPTIMUM_SMTP_HOST=smtp.example.test\nOPTIMUM_SMTP_PORT=587\nOPTIMUM_USERNAME=fake-user\nOPTIMUM_PASSWORD=fake-password\n"
+        with tempfile.TemporaryDirectory() as temp:
+            for encoding in ("utf-8", "utf-8-sig"):
+                with self.subTest(encoding=encoding):
+                    credentials = Path(temp) / f"credentials-{encoding}.env"
+                    credentials.write_text(text, encoding=encoding)
+                    FakeSMTP.instances.clear()
+                    with patch("photoarchive_daily_transfer.smtplib.SMTP", FakeSMTP):
+                        outcome = send_summary(
+                            {"transaction_id": "test-transaction", "events": [], "notification_test": True},
+                            {"mode": "smtp", "credentials_path": str(credentials), "from": "sender@example.test", "to": "recipient@example.test"},
+                        )
+                    smtp = FakeSMTP.instances[0]
+                    self.assertEqual(outcome, {"mode": "smtp", "outcome": "sent"})
+                    self.assertEqual((smtp.host, smtp.port, smtp.timeout), ("smtp.example.test", 587, 30))
+                    self.assertTrue(smtp.started_tls)
+                    self.assertEqual(smtp.login_values, ("fake-user", "fake-password"))
+                    self.assertEqual(smtp.message["Subject"], "PhotoArchiveCore Daily Media Transfer [OK] [TEST]")
+                    self.assertIn("standalone SMTP transport test", smtp.message.get_content())
+                    self.assertIn("test-transaction", smtp.message.get_content())
+
     def _config(self, root: Path, *, delete: bool, notification_path: Path) -> tuple[dict, Path]:
         source=root/"source";archive=root/"archive";videos=root/"videos";external=root/"external"
         source.mkdir();archive.mkdir();videos.mkdir();external.mkdir()
