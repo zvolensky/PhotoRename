@@ -11,8 +11,8 @@ source deletion.
    empty marker file `.photoarchive_synthetic_test_root` at that root.
 2. Copy `transfer_config.example.json` outside both disposable source and archive roots. Set the
    approved persistent archive UUID, the contained source/archive roots, external plan and JSONL
-   operation-log paths, and a newly generated UUID transaction ID. Authorization must be exactly
-   `pilot_only` with `allow_source_deletion: false`.
+   operation-log paths. Authorization must be exactly `pilot_only` with
+   `allow_source_deletion: false`; the runner generates a fresh UUID transaction ID for every run.
 3. Run:
 
    ```powershell

@@ -20,8 +20,7 @@ def load_config(path):
     missing=REQUIRED-set(value)
     if missing or not isinstance(value.get("authorization"),dict):raise ValueError(f"transfer configuration missing: {sorted(missing)}")
     if value["authorization"].get("mode")!="pilot_only" or value["authorization"].get("allow_source_deletion") is not False:raise ValueError("only explicit pilot_only authorization with source retention is allowed")
-    try: uuid.UUID(value["authorization"].get("transaction_id", ""))
-    except (ValueError,TypeError,AttributeError): raise ValueError("pilot authorization requires a UUID transaction_id")
+    if "transaction_id" in value["authorization"]:raise ValueError("run transaction IDs are generated for each pilot run and must not be configured")
     if not value["archive_uuid"].strip():raise ValueError("archive_uuid must be an approved persistent archive identity")
     guard=Path(value["synthetic_test_root"])
     if not (guard/".photoarchive_synthetic_test_root").is_file():raise ValueError("pilot configuration requires a marked synthetic_test_root")
@@ -31,7 +30,8 @@ def load_config(path):
     return value
 def run_pilot_config(path):
     config=load_config(path)
-    plan=plan_transfer(config["source_root"],config["archive_root"],config["archive_uuid"]);write_transfer_plan(config["plan_location"],plan)
+    transaction_id=str(uuid.uuid4())
+    plan=plan_transfer(config["source_root"],config["archive_root"],config["archive_uuid"],transaction_id);write_transfer_plan(config["plan_location"],plan)
     # Unambiguous proposed records are passed automatically; executor still defers any exception on fresh revalidation.
-    events=execute_transfer_plan(plan,config["archive_root"],config["synthetic_test_root"],config["operations_log"],retain_sources=True,transaction_id=config["authorization"].get("transaction_id"))
-    return plan,events
+    events=execute_transfer_plan(plan,config["archive_root"],config["synthetic_test_root"],config["operations_log"],retain_sources=True,transaction_id=transaction_id)
+    return transaction_id,plan,events

@@ -112,7 +112,7 @@ rather than assuming an empty archive. It contains `archive_id`, `inventory`, an
 `--shadow-events-dir` is optional but must be outside the selected folder. It appends
 Core-compatible proposal events with `outcome: planned`, `shadow_only: true`, and
 `physical_rename_occurred: false`; those records never assert a completed rename. If the library
-is absent or not exactly v0.1.1, shadow mode reports that validation result and leaves normal
+is absent or not exactly v0.1.2, shadow mode reports that validation result and leaves normal
 PhotoRename behavior unaffected.
 
 ## Transfer planning

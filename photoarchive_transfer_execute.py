@@ -18,11 +18,13 @@ def _lock(root):
     finally:
         if fd is not None:os.close(fd);path.unlink(missing_ok=True)
 def _event(ops,record,tx,outcome,reason=None,pilot=False):
+    correlation_id=record.get("correlation_id") or str(uuid.uuid5(uuid.UUID(tx),record.get("source_path", "unavailable")))
+    proposal_event_id=record.get("operation_event",{}).get("event_id")
     source=ops.FileEvidence(record.get("source_path"),None,record.get("transfer_hash_sha256"),record.get("transfer_size_bytes"),"source unavailable" if not record.get("source_path") else None)
     dest=ops.FileEvidence(record.get("destination_path"),None,record.get("transfer_hash_sha256") if outcome=="succeeded" else None,record.get("transfer_size_bytes") if outcome=="succeeded" else None,"not published" if outcome!="succeeded" else None)
     core="blocked" if outcome=="deferred" else outcome
-    event=ops.OperationEvent(str(uuid.uuid4()),tx,datetime.now(timezone.utc),"PhotoRename/transfer-execute",ops.OperationType.COPY,ops.Outcome(core),source=source,destination=dest,evidence={"verified_transfer_hash_sha256":record.get("transfer_hash_sha256"),"postprocessing_hash_sha256":None,"pilot":pilot,"face_recognition":"preserved_external_responsibility","notification":"preserved_external_responsibility","reason":reason})
-    event.validate();return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":tx,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":"copy","outcome":event.outcome.value,"execution_outcome":("pilot_succeeded" if pilot and outcome=="succeeded" else outcome),"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":dest.observed_path,"sha256":dest.sha256,"size":dest.size,"unavailable_reason":dest.unavailable_reason},"evidence":dict(event.evidence)}
+    event=ops.OperationEvent(str(uuid.uuid4()),tx,datetime.now(timezone.utc),"PhotoRename/transfer-execute",ops.OperationType.COPY,ops.Outcome(core),source=source,destination=dest,evidence={"verified_transfer_hash_sha256":record.get("transfer_hash_sha256"),"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"pilot":pilot,"face_recognition":"preserved_external_responsibility","notification":"preserved_external_responsibility","reason":reason})
+    event.validate();return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":tx,"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":"copy","outcome":event.outcome.value,"execution_outcome":("pilot_succeeded" if pilot and outcome=="succeeded" else outcome),"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":dest.observed_path,"sha256":dest.sha256,"size":dest.size,"unavailable_reason":dest.unavailable_reason},"evidence":dict(event.evidence)}
 def _append(path,event):
     if path:
         target=Path(path);target.parent.mkdir(parents=True,exist_ok=True)

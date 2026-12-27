@@ -51,7 +51,7 @@ def extract_capture_evidence(path: Path, filenames: Any) -> dict[str,Any]:
             return evidence
         except ValueError: evidence["conflicts"].append("invalid DateTimeOriginal")
     parsed=filenames.FilenameParser().parse(path.name)
-    if parsed.historical_year is not None and parsed.historical_month is not None:evidence["recognized_filename"]={"provenance":parsed.provenance.value,"year":parsed.historical_year,"month":parsed.historical_month,"day":parsed.historical_day}
+    if parsed.historical_year is not None and parsed.historical_month is not None:evidence["recognized_filename"]={"original_filename":parsed.original_filename,"provenance":parsed.provenance.value,"year":parsed.historical_year,"month":parsed.historical_month,"day":parsed.historical_day,"capture_time":parsed.capture_time.isoformat() if parsed.capture_time else None}
     return evidence
 
 def _historical(evidence, provenance):
@@ -74,21 +74,25 @@ def _year_inventory(root,year,archive_id,sequence,hashes):
     except OSError as exc:return None,{},f"destination inventory unavailable: {exc}",folder
     return inventory,digest_paths,"available",folder
 
-def _full_event(operation_log,record,outcome="planned",reason=None):
+def _full_event(operation_log,record,transaction_id,outcome="planned",reason=None):
     source=operation_log.FileEvidence(record.get("source_path"),None,record.get("transfer_hash_sha256"),record.get("transfer_size_bytes"),None if record.get("source_path") else "source unavailable")
     destination=operation_log.FileEvidence(record.get("destination_path") or record.get("proposed_filename"),None,record.get("transfer_hash_sha256") if outcome=="succeeded" else None,record.get("transfer_size_bytes") if outcome=="succeeded" else None,"not published" if outcome!="succeeded" else None)
-    event=operation_log.OperationEvent(str(uuid.uuid4()),str(uuid.uuid4()),dt.datetime.now(dt.timezone.utc),"PhotoRename/transfer-plan",operation_log.OperationType.PROPOSE_NAME,operation_log.Outcome(outcome),source=source,destination=destination,evidence={"plan_only":True,"physical_transfer_occurred":False,"postprocessing_hash_sha256":None,"reason":reason})
-    event.validate(); return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":event.transaction_id,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":event.operation_type.value,"outcome":event.outcome.value,"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":destination.observed_path,"sha256":destination.sha256,"size":destination.size,"unavailable_reason":destination.unavailable_reason},"evidence":dict(event.evidence)}
+    correlation_id=record["correlation_id"]
+    event=operation_log.OperationEvent(str(uuid.uuid4()),transaction_id,dt.datetime.now(dt.timezone.utc),"PhotoRename/transfer-plan",operation_log.OperationType.PROPOSE_NAME,operation_log.Outcome(outcome),source=source,destination=destination,evidence={"plan_only":True,"physical_transfer_occurred":False,"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"reason":reason})
+    event.validate(); return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":event.transaction_id,"correlation_id":correlation_id,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":event.operation_type.value,"outcome":event.outcome.value,"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":destination.observed_path,"sha256":destination.sha256,"size":destination.size,"unavailable_reason":destination.unavailable_reason},"evidence":dict(event.evidence)}
 
-def plan_transfer(source_folder:str,archive_root:str,archive_id:str)->list[dict[str,Any]]:
+def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_id:str|None=None)->list[dict[str,Any]]:
     core,error=_core(); source,root=Path(source_folder),Path(archive_root)
+    transaction_id=transaction_id or str(uuid.uuid4())
+    try:uuid.UUID(transaction_id)
+    except (ValueError,TypeError,AttributeError):raise ValueError("transaction_id must be a UUID")
     if error:return [{"validation_results":[error,"transfer_planning_blocked"]}]
     if not source.is_dir() or not root.is_dir() or not archive_id:return [{"validation_results":["source folder, archive root, and archive_id are required","transfer_planning_blocked"]}]
     filenames,operation_log,sequence=core; import photoarchive_core.hashes as hashes; import photoarchive_core.provenance as provenance
     state={}; reservations=[]; seen_hashes={}; results=[]
     files=sorted((p for p in source.rglob("*") if p.is_file()),key=lambda p:str(p.relative_to(source)).casefold())
     for path in files:
-        relative=str(path.relative_to(source)); record={"source_filename":path.name,"source_relative_path":relative,"source_path":str(path),"destination_year":None,"destination_folder":None,"destination_path":None,"proposed_filename":None,"duplicate_content":None,"collision_warnings":[],"capture_evidence":None,"transfer_hash_sha256":None,"transfer_size_bytes":None,"postprocessing_hash_sha256":None,"postprocessing_hash_status":"unavailable_until_future_face_tagging","validation_results":["plan_only_no_copy_no_source_cleanup_no_rename"]}
+        relative=str(path.relative_to(source)); record={"transaction_id":transaction_id,"correlation_id":str(uuid.uuid4()),"source_filename":path.name,"source_relative_path":relative,"source_path":str(path),"destination_year":None,"destination_folder":None,"destination_path":None,"proposed_filename":None,"duplicate_content":None,"collision_warnings":[],"capture_evidence":None,"transfer_hash_sha256":None,"transfer_size_bytes":None,"postprocessing_hash_sha256":None,"postprocessing_hash_status":"unavailable_until_future_face_tagging","validation_results":["plan_only_no_copy_no_source_cleanup_no_rename"]}
         if any(part.casefold()=="quick share" for part in path.relative_to(source).parts):record["validation_results"].append("quick_share_excluded");results.append(record);continue
         if path.suffix.casefold() in VIDEO_EXTENSIONS:record["validation_results"].append("video_handling_remains_existing_transfer_workflow");results.append(record);continue
         if path.suffix.casefold() not in IMAGE_EXTENSIONS:record["validation_results"].append("unsupported_media_for_image_planning");results.append(record);continue
@@ -110,9 +114,12 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str)->list[dict[
             else:
                 proposal=sequence.propose_canonical_sequence(bucket,inventory,reservations,historical,path.suffix,parsed.filename_description);proposal_name=proposal.proposed_filename;seq=proposal.sequence
             record["proposed_filename"]=proposal_name;record["destination_path"]=str(folder/proposal_name);record["sequence_allocation_evidence"]={"archive_id":archive_id,"year":bucket.year,"month":bucket.month,"sequence":seq,"inventory_scope":str(folder),"inventory_status":status}
-            reservations.append(sequence.SequenceReservation(bucket,seq,proposal_name)); record["operation_event"]=_full_event(operation_log,record)
+            reservations.append(sequence.SequenceReservation(bucket,seq,proposal_name)); record["operation_event"]=_full_event(operation_log,record,transaction_id)
         except (ValueError,sequence.CollisionError,sequence.SequenceExhaustedError) as exc:record["collision_warnings"].append(str(exc));record["validation_results"].append("proposal_blocked_requires_review")
         results.append(record)
+    for record in results:
+        if record.get("transfer_hash_sha256") and "operation_event" not in record:
+            record["operation_event"]=_full_event(operation_log,record,transaction_id)
     return results
 
 def write_transfer_plan(path:str,plan:list[dict[str,Any]])->None:

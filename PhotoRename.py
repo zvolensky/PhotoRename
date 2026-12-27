@@ -125,8 +125,8 @@ def main():
     logging.root.setLevel(logging.INFO)
 
     if args.run_transfer_config:
-        plan, events = run_pilot_config(args.run_transfer_config)
-        logging.info(json.dumps({"plan": plan, "events": events}, sort_keys=True))
+        transaction_id, plan, events = run_pilot_config(args.run_transfer_config)
+        logging.info(json.dumps({"transaction_id": transaction_id, "plan": plan, "events": events}, sort_keys=True))
         return
     if args.execute_transfer_plan:
         plan = json.loads(open(args.execute_transfer_plan, encoding="utf-8").read())

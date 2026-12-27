@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-CORE_VERSION = "0.1.1"
+CORE_VERSION = "0.1.2"
 
 
 def _core() -> tuple[Any | None, str | None]:

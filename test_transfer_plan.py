@@ -21,18 +21,29 @@ class TransferPlanTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); source = root / "source"; archive = root / "archive"; source.mkdir()
             (source / "phone.jpg").write_bytes(jpeg_with_datetime())
-            (source / "20260101_010203.jpg").write_bytes(b"camera")
+            (source / "IMG_20260101_010203.jpg").write_bytes(b"camera")
             (self._folder(archive, 2025) / "2025-12-002-UNK.jpg").write_bytes(b"existing")
             self._folder(archive, 2026)
             plan = plan_transfer(str(source), str(archive), "synthetic-archive")
             by_name = {item["source_filename"]: item for item in plan}
             self.assertEqual(by_name["phone.jpg"]["destination_year"], 2025)
             self.assertEqual(by_name["phone.jpg"]["proposed_filename"], "2025-12-003-31.jpg")
-            self.assertEqual(by_name["20260101_010203.jpg"]["destination_year"], 2026)
-            self.assertEqual(by_name["20260101_010203.jpg"]["proposed_filename"], "2026-01-001-01.jpg")
+            self.assertEqual(by_name["IMG_20260101_010203.jpg"]["destination_year"], 2026)
+            self.assertEqual(by_name["IMG_20260101_010203.jpg"]["proposed_filename"], "2026-01-001-01.jpg")
+            self.assertEqual(by_name["IMG_20260101_010203.jpg"]["capture_evidence"]["recognized_filename"]["capture_time"], "01:02:03")
             self.assertEqual(by_name["phone.jpg"]["operation_event"]["outcome"], "planned")
             self.assertIsNone(by_name["phone.jpg"]["postprocessing_hash_sha256"])
             self.assertEqual((source / "phone.jpg").read_bytes(), jpeg_with_datetime())
+
+    def test_run_and_file_correlation_ids_link_proposals(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);source=root/"source";archive=root/"archive";source.mkdir();archive.mkdir()
+            transaction_id="00000000-0000-0000-0000-000000000321"; (source/"IMG_20260101_010203.jpg").write_bytes(b"camera")
+            record=plan_transfer(str(source),str(archive),"synthetic-archive",transaction_id)[0]
+            self.assertEqual(record["transaction_id"],transaction_id)
+            self.assertEqual(record["operation_event"]["transaction_id"],transaction_id)
+            self.assertEqual(record["operation_event"]["correlation_id"],record["correlation_id"])
+            self.assertEqual(record["operation_event"]["evidence"]["correlation_id"],record["correlation_id"])
 
     def test_recursive_quick_share_batch_duplicate_and_nested_collision(self):
         with tempfile.TemporaryDirectory() as temp:

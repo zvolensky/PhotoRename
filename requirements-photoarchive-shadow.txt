@@ -1,2 +1,2 @@
 # Opt-in shadow-mode dependency. Install from an approved local wheel only.
-photoarchive-core==0.1.1
+photoarchive-core==0.1.2

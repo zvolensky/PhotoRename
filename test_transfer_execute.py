@@ -11,7 +11,7 @@ class TransferExecutionTests(unittest.TestCase):
     def _roots(self):
         temp=tempfile.TemporaryDirectory(); root=Path(temp.name); (root/MARKER).write_text("synthetic",encoding="utf-8"); source=root/"source"; archive=root/"archive"; source.mkdir(); archive.mkdir(); (archive/"2025").mkdir(); return temp,root,source,archive
 
-    def _plan(self,source,archive): return plan_transfer(str(source),str(archive),"synthetic-archive")
+    def _plan(self,source,archive,transaction_id=None): return plan_transfer(str(source),str(archive),"synthetic-archive",transaction_id)
 
     def test_successful_verified_execution_and_new_year_folder(self):
         temp,root,source,archive=self._roots()
@@ -67,9 +67,12 @@ class TransferExecutionTests(unittest.TestCase):
             item=source/"20250102.jpg";item.write_bytes(b"pilot")
             log=root/"external"/"operations.jsonl"
             transaction_id="00000000-0000-0000-0000-000000000123"
-            events=execute_transfer_plan(self._plan(source,archive),str(archive),str(root),str(log),retain_sources=True,transaction_id=transaction_id)
+            plan=self._plan(source,archive,transaction_id)
+            events=execute_transfer_plan(plan,str(archive),str(root),str(log),retain_sources=True,transaction_id=transaction_id)
             self.assertTrue(item.exists());self.assertEqual([event["outcome"] for event in events],["started","succeeded"])
             self.assertEqual({event["transaction_id"] for event in events},{transaction_id})
+            self.assertEqual({event["correlation_id"] for event in events},{plan[0]["correlation_id"]})
+            self.assertEqual({event["proposal_event_id"] for event in events},{plan[0]["operation_event"]["event_id"]})
             self.assertEqual([event["outcome"] for event in map(__import__("json").loads,log.read_text().splitlines())],["started","succeeded"])
             self.assertEqual(events[-1]["execution_outcome"],"pilot_succeeded")
         finally:temp.cleanup()

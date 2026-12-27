@@ -7,7 +7,6 @@
   "operations_log": "D:\\disposable-media-pilot\\external-logs\\operations.jsonl",
   "authorization": {
     "mode": "pilot_only",
-    "allow_source_deletion": false,
-    "transaction_id": "00000000-0000-0000-0000-000000000000"
+    "allow_source_deletion": false
   }
 }
