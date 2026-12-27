@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import shutil
 import smtplib
 import subprocess
 import uuid
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from photoarchive_shadow import _core
-from photoarchive_transfer_execute import _append, execute_transfer_plan
+from photoarchive_transfer_execute import _append, _prepare_log, execute_transfer_plan
 from photoarchive_transfer_plan import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, plan_transfer, write_transfer_plan
 
 
@@ -58,6 +59,8 @@ def plan_videos(source_root: str, video_root: str, transaction_id: str) -> list[
         if path.suffix.casefold() not in VIDEO_EXTENSIONS:
             continue
         relative = str(path.relative_to(source))
+        if any(part.casefold() == "quick share" for part in path.relative_to(source).parts):
+            continue
         record = {"transaction_id": transaction_id, "correlation_id": str(uuid.uuid4()), "media_kind": "video",
                   "source_filename": path.name, "source_relative_path": relative, "source_path": str(path),
                   "destination_year": None, "destination_folder": str(destination_root),
@@ -136,6 +139,42 @@ def _apply_supervised_limit(plan: list[dict[str, Any]], authorization: dict[str,
                 record["validation_results"].append("outside_supervised_limit")
     if selected != len(allowed_set):
         raise ValueError("one or more explicitly allowed files are unavailable, duplicate, colliding, or uncertain")
+
+
+def _apply_unattended_policy(plan: list[dict[str, Any]]) -> None:
+    """Approve only unambiguous planned images or legacy-compatible videos."""
+    for record in plan:
+        approved = (
+            record.get("media_kind") in {"image", "video"}
+            and bool(record.get("proposed_filename"))
+            and bool(record.get("source_path"))
+            and bool(record.get("transfer_hash_sha256"))
+            and isinstance(record.get("transfer_size_bytes"), int)
+            and not record.get("duplicate_content")
+            and not record.get("collision_warnings")
+            and "quick_share_excluded" not in record.get("validation_results", [])
+        )
+        record["execution_approved"] = approved
+        if not approved:
+            record.setdefault("validation_results", []).append("unattended_policy_requires_review")
+
+
+def _require_unattended_capacity(plan: list[dict[str, Any]], config: dict[str, Any]) -> None:
+    """Fail before publication if backup, archive, or log storage is not available."""
+    authorization = config["authorization"]
+    minimum = authorization["minimum_free_bytes"]
+    required = sum(record["transfer_size_bytes"] for record in plan if record.get("execution_approved"))
+    destinations = (Path(config["archive_root"]), Path(config["backup_root"]), Path(config["operations_log"]).parent)
+    for location in destinations:
+        try:
+            if shutil.disk_usage(location).free < required + minimum:
+                raise RuntimeError(f"insufficient free space at required durable location: {location}")
+        except OSError as exc:
+            raise RuntimeError(f"unable to verify durable storage at required location: {location}") from exc
+    try:
+        _prepare_log(config["operations_log"])
+    except OSError as exc:
+        raise RuntimeError("operations log is unavailable before publication") from exc
 
 
 def _integrity_event(execution_event: dict[str, Any], transaction_id: str, post_hash: str | None, post_size: int | None,
@@ -240,24 +279,29 @@ def _notification_event(transaction_id: str, outcome: str, notification: dict[st
 def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
     """Execute a pilot or separately authorized, bounded production transfer."""
     authorization = config["authorization"]
-    if authorization["mode"] == "production" and authorization.get("execution_enabled") is not True:
+    if authorization["mode"] in {"production", "unattended_production"} and authorization.get("execution_enabled") is not True:
         raise ProductionExecutionDisabled("production execution is disabled pending separate authorization")
     transaction_id, plan_path, plan = prepare_daily_plan(config)
     if authorization["mode"] == "production":
         _apply_supervised_limit(plan, authorization)
         write_transfer_plan(plan_path, plan)
+    elif authorization["mode"] == "unattended_production":
+        _apply_unattended_policy(plan)
+        _require_unattended_capacity(plan, config)
+        write_transfer_plan(plan_path, plan)
     _append_proposals(config["operations_log"], plan)
     simulate_deletion = bool(authorization.get("simulate_verified_source_deletion", False))
     source_root, archive_root, video_root = config["source_root"], config["archive_root"], config["video_root"]
-    delete_sources = authorization["mode"] == "production" or simulate_deletion
+    production_mode = authorization["mode"] in {"production", "unattended_production"}
+    delete_sources = production_mode or simulate_deletion
     events = execute_transfer_plan(plan, archive_root, config["synthetic_test_root"], config["operations_log"],
                                    retain_sources=not delete_sources, transaction_id=transaction_id,
                                    destination_roots=[archive_root, video_root], allow_videos=True,
-                                   execution_mode=authorization["mode"], backup_root=config.get("backup_root"),source_roots=[source_root])
+                                   execution_mode="production" if production_mode else authorization["mode"], backup_root=config.get("backup_root"),source_roots=[source_root])
     observations = run_face_tagging(events, transaction_id, config["tagging"], config["operations_log"])
     summary = {"transaction_id": transaction_id, "mode": authorization["mode"], "plan_path": str(plan_path),
                "events": events, "post_tag_observations": observations,
-               "source_deletion": "production_verified_backup_then_cleanup" if authorization["mode"] == "production" else ("simulated_verified_disposable_only" if simulate_deletion else "retained")}
+               "source_deletion": "production_verified_backup_then_cleanup" if production_mode else ("simulated_verified_disposable_only" if simulate_deletion else "retained")}
     try:
         summary["notification"] = send_summary(summary, config["notification"])
     except Exception as exc:

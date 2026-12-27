@@ -7,13 +7,14 @@
   "synthetic_test_root": "not-used-for-production",
   "plan_location": "C:\\Users\\Thomas Zvolensky\\Documents\\MediaTransferLogs\\transfer-plan.json",
   "operations_log": "C:\\Users\\Thomas Zvolensky\\Documents\\MediaTransferLogs\\operations.jsonl",
+  "production_approval_reference": "required-only-when-execution-enabled",
   "authorization": {
-    "mode": "production",
+    "mode": "unattended_production",
     "execution_enabled": false,
     "allow_source_deletion": false,
-    "production_approval_reference": "required-only-when-execution-enabled",
-    "supervised_max_files": 0,
-    "allowed_source_relative_paths": []
+    "unattended_enabled": false,
+    "unattended_approval_reference": "required-only-when-unattended-execution-is-enabled",
+    "minimum_free_bytes": 1073741824
   },
   "tagging": {
     "python_executable": "C:\\Users\\Thomas Zvolensky\\anaconda3\\envs\\tag_faces\\python.exe",

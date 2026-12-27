@@ -111,6 +111,9 @@ def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,reta
                             backup,backup_digest,backup_size=_verified_backup(source,backup_root,tx,record.get("correlation_id",uuid.uuid4().hex),hashes)
                             if (backup_digest,backup_size)!=(digest,size):raise RuntimeError("verified backup mismatch")
                             record["backup_evidence"]={"path":str(backup),"sha256":backup_digest,"size":backup_size}
+                            # Preserve durable, append-only backup evidence before cleanup.
+                            add(record,"started","verified backup recorded before source cleanup")
+                            if hashes.sha256_file(source)!=(digest,size):raise RuntimeError("source changed after backup before removal")
                     if not retain_sources:source.unlink()
                     add(record,"succeeded")
                 except Exception as exc:

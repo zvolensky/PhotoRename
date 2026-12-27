@@ -29,16 +29,26 @@ notification records. The verified transfer hash remains separate from the post-
 `transfer_production_config.example.json` documents the intended roots, established tagging
 interpreter, and SMTP credential-file location without exposing values. Its
 `execution_enabled: false` is the safe default. With it set, the Python runner rejects production
-execution before inspecting sources, credentials, or destinations. A separately approved supervised
-run must set it to `true`, provide a non-empty approval reference, a non-overlapping durable backup
-root, `allow_source_deletion: true`, and an explicit allow-list of one to three source-relative
-paths. Every source is copied to the backup root and hash/size-verified before it can be removed.
-The original batch remains untouched and the scheduled task must not be switched without separate
-approval.
+execution before inspecting sources, credentials, or destinations. `production` remains the separate
+one-to-three-file supervised mode and requires its own explicit allow-list.
+
+`unattended_production` is a distinct authorization mode: it requires `execution_enabled: true`,
+`unattended_enabled: true`, a non-empty unattended approval reference, `allow_source_deletion: true`,
+a non-overlapping durable backup root, and a configured free-space reserve. It rejects reuse of the
+supervised allow-list. On every scheduled run it plans from current inventory, locks allocation,
+revalidates each source and destination, transfers only unambiguous records, writes a verified backup
+and durable backup-evidence event, rehashes the source after backup, and only then removes that source.
+Duplicates, ambiguous dates, collisions, unreadable paths, and Quick Share entries are deferred with
+their sources retained. Existing archive filenames are never resequenced or overwritten. Videos retain
+their original filenames and use the configured video root.
+
+Retain all verified backups until a separately approved retention policy exists; the backup root grows
+with every cleaned source. The original batch remains byte-for-byte unchanged. Scheduled switchover
+requires separate approval and is reversible by restoring the original task action.
 
 ## Deployment and rollback
 
-After separate final approval, retain the original batch unchanged and update the scheduled task
-only to invoke this replacement with an approved production configuration. Rollback is simply
-restoring the existing task command to the original batch; retain external plans and append-only
-operation logs. This phase makes neither change.
+After separate final approval, retain the original batch unchanged and update the single existing
+scheduled task only to invoke this replacement as `/unattended "C:\external\config.json"`. Rollback
+is simply restoring the exported task XML or its original batch action; retain external plans,
+append-only operation logs, and verified backups. Do not create a second scheduled task.

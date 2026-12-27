@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from photoarchive_daily_transfer import ProductionExecutionDisabled, send_summary
+from photoarchive_daily_transfer import ProductionExecutionDisabled, _require_unattended_capacity, send_summary
 from photoarchive_transfer_config import load_daily_config, plan_daily_transfer_config, run_daily_transfer_config
 from photoarchive_transfer_execute import MARKER
 
@@ -129,6 +129,55 @@ class DailyTransferTests(unittest.TestCase):
             config["authorization"]["execution_enabled"]=False;path.write_text(json.dumps(config),encoding="utf-8")
             retry=plan_daily_transfer_config(path)["plan"][0]
             self.assertEqual(retry["duplicate_content"]["kind"],"sha256_exact_pre_tag_history")
+
+    def test_unattended_production_requires_distinct_authorization_and_defers_unsafe_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);source=root/"source";archive=root/"archive";videos=root/"videos";backup=root/"backup";logs=root/"logs"
+            for folder in (source,archive,videos,backup,logs):folder.mkdir()
+            tagger=root/"fake_tag_faces.py";tagger.write_text("import sys\nfrom pathlib import Path\np=Path(sys.argv[1]); p.write_bytes(p.read_bytes()+b'TAG')\n",encoding="utf-8")
+            originals={"IMG_20261231_235959.jpg":b"december","IMG_20270101_000001.jpg":b"january","IMG_20270101_000002.jpg":b"third","clip.mp4":b"video"}
+            for name,data in originals.items():(source/name).write_bytes(data)
+            (source/"zduplicate.jpg").write_bytes(originals["IMG_20261231_235959.jpg"])
+            (source/"unknown.jpg").write_bytes(b"unknown")
+            quick=source/"Quick Share";quick.mkdir();(quick/"shared.mp4").write_bytes(b"quick-share")
+            config={"archive_uuid":"production-archive","source_root":str(source),"archive_root":str(archive),"video_root":str(videos),"backup_root":str(backup),"synthetic_test_root":"unused","plan_location":str(logs/"plan.json"),"operations_log":str(logs/"operations.jsonl"),"production_approval_reference":"phase-4.4i-test","authorization":{"mode":"unattended_production","execution_enabled":True,"allow_source_deletion":True,"unattended_enabled":True,"unattended_approval_reference":"phase-4.4i-disposable-test","minimum_free_bytes":1048576},"tagging":{"python_executable":sys.executable,"script_path":str(tagger)},"notification":{"mode":"simulated","output_path":str(logs/"email.json")}}
+            path=root/"unattended.json";path.write_text(json.dumps(config),encoding="utf-8")
+            summary=run_daily_transfer_config(path)
+            self.assertEqual(len([event for event in summary["events"] if event["outcome"]=="succeeded"]),4)
+            self.assertFalse(any((source/name).exists() for name in originals))
+            self.assertTrue((source/"zduplicate.jpg").exists())
+            self.assertTrue((source/"unknown.jpg").exists())
+            self.assertTrue((quick/"shared.mp4").exists())
+            self.assertTrue((archive/"2026"/"2026-12-001-31.jpg").is_file())
+            self.assertTrue((archive/"2027"/"2027-01-001-01.jpg").is_file())
+            self.assertTrue((videos/"clip.mp4").is_file())
+            success=[event for event in summary["events"] if event["outcome"]=="succeeded"]
+            self.assertTrue(all(event["evidence"]["verified_backup"] for event in success))
+            self.assertEqual(summary["notification"]["outcome"],"simulated_sent")
+            config["authorization"]["unattended_enabled"]=False;path.write_text(json.dumps(config),encoding="utf-8")
+            with self.assertRaises(ValueError):load_daily_config(path)
+
+    def test_unattended_rejects_supervised_allowlist_and_insufficient_reserve(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            for name in ("source","archive","videos","backup","logs"):(root/name).mkdir()
+            config={"archive_uuid":"production-archive","source_root":str(root/"source"),"archive_root":str(root/"archive"),"video_root":str(root/"videos"),"backup_root":str(root/"backup"),"synthetic_test_root":"unused","plan_location":str(root/"logs"/"plan.json"),"operations_log":str(root/"logs"/"operations.jsonl"),"production_approval_reference":"phase-4.4i-test","authorization":{"mode":"unattended_production","execution_enabled":True,"allow_source_deletion":True,"unattended_enabled":True,"unattended_approval_reference":"phase-4.4i-test","minimum_free_bytes":1048576,"allowed_source_relative_paths":["not-allowed.jpg"]},"tagging":{},"notification":{"mode":"simulated","output_path":str(root/"logs"/"email.json")}}
+            path=root/"unattended.json";path.write_text(json.dumps(config),encoding="utf-8")
+            with self.assertRaises(ValueError):load_daily_config(path)
+            config["authorization"].pop("allowed_source_relative_paths")
+            config["authorization"]["minimum_free_bytes"]=0;path.write_text(json.dumps(config),encoding="utf-8")
+            with self.assertRaises(ValueError):load_daily_config(path)
+
+    def test_unattended_capacity_fails_before_publication_when_storage_or_log_is_unavailable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            for name in ("archive","backup","logs"):(root/name).mkdir()
+            config={"archive_root":str(root/"archive"),"backup_root":str(root/"backup"),"operations_log":str(root/"logs"/"operations.jsonl"),"authorization":{"minimum_free_bytes":1048576}}
+            plan=[{"execution_approved":True,"transfer_size_bytes":10}]
+            with patch("photoarchive_daily_transfer.shutil.disk_usage", side_effect=OSError("unavailable")):
+                with self.assertRaises(RuntimeError):_require_unattended_capacity(plan,config)
+            with patch("photoarchive_daily_transfer._prepare_log", side_effect=OSError("unavailable")):
+                with self.assertRaises(RuntimeError):_require_unattended_capacity(plan,config)
 
 
 if __name__=="__main__":

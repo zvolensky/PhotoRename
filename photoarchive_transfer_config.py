@@ -36,10 +36,10 @@ def load_daily_config(path):
     missing=DAILY_REQUIRED-set(value)
     if missing or not isinstance(value.get("authorization"),dict):raise ValueError(f"daily transfer configuration missing: {sorted(missing)}")
     mode=value["authorization"].get("mode")
-    if mode not in {"pilot","production"}:raise ValueError("authorization mode must be pilot or production")
+    if mode not in {"pilot","production","unattended_production"}:raise ValueError("authorization mode must be pilot, production, or unattended_production")
     if not isinstance(value.get("tagging"),dict) or not isinstance(value.get("notification"),dict):raise ValueError("tagging and notification configurations are required")
     if not isinstance(value.get("archive_uuid"),str) or not value["archive_uuid"].strip():raise ValueError("archive_uuid must be an approved persistent archive identity")
-    if mode=="production":
+    if mode in {"production","unattended_production"}:
         enabled=value["authorization"].get("execution_enabled")
         if enabled is not False and enabled is not True:raise ValueError("production configuration must explicitly set execution_enabled")
         if enabled is True:
@@ -53,9 +53,17 @@ def load_daily_config(path):
                 parent=Path(location).parent
                 if not parent.is_dir() or _has_reparse_ancestor(parent) or any(_inside(location,root) for root in roots):raise ValueError("production plan and log locations must be durable, external directories")
             if value["authorization"].get("allow_source_deletion") is not True:raise ValueError("production cleanup requires explicit allow_source_deletion true")
-            allowed=value["authorization"].get("allowed_source_relative_paths")
-            maximum=value["authorization"].get("supervised_max_files")
-            if not isinstance(allowed,list) or not isinstance(maximum,int) or not 1<=maximum<=3 or not 1<=len(allowed)<=maximum:raise ValueError("production execution requires an explicit 1..3 file supervised bound")
+            if mode=="production":
+                if value["authorization"].get("unattended_enabled") is True:raise ValueError("supervised production cannot enable unattended authorization")
+                allowed=value["authorization"].get("allowed_source_relative_paths")
+                maximum=value["authorization"].get("supervised_max_files")
+                if not isinstance(allowed,list) or not isinstance(maximum,int) or not 1<=maximum<=3 or not 1<=len(allowed)<=maximum:raise ValueError("production execution requires an explicit 1..3 file supervised bound")
+            else:
+                approval=value["authorization"].get("unattended_approval_reference")
+                minimum=value["authorization"].get("minimum_free_bytes")
+                if value["authorization"].get("unattended_enabled") is not True or not isinstance(approval,str) or not approval.strip():raise ValueError("unattended production requires an explicit unattended approval reference")
+                if not isinstance(minimum,int) or minimum < 1048576:raise ValueError("unattended production requires a minimum_free_bytes reserve of at least 1 MiB")
+                if value["authorization"].get("allowed_source_relative_paths") or value["authorization"].get("supervised_max_files") not in (None,0):raise ValueError("unattended production must not reuse a supervised allow-list")
         return value
     guard=Path(value["synthetic_test_root"])
     if not (guard/".photoarchive_synthetic_test_root").is_file():raise ValueError("pilot configuration requires a marked synthetic_test_root")
@@ -78,7 +86,7 @@ def run_pilot_config(path):
 
 def run_daily_transfer_config(path):
     config=load_daily_config(path)
-    if config["authorization"]["mode"]=="production" and config["authorization"].get("execution_enabled") is not True:
+    if config["authorization"]["mode"] in {"production","unattended_production"} and config["authorization"].get("execution_enabled") is not True:
         raise ProductionExecutionDisabled("production execution is disabled pending separate authorization")
     return run_daily_transfer(config)
 
