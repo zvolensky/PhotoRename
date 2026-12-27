@@ -22,3 +22,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Shadow-mode proposal artifacts
+photoarchive_shadow_events/

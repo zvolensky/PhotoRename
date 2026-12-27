@@ -39,6 +39,7 @@ import logging
 import argparse
 import tkinter as tk
 from tkinter import filedialog
+from photoarchive_shadow import format_comparisons, shadow_compare
 
 def rename_files_in_folder(folder_path, dry_run=False):
     """Rename files in `folder_path` using creation timestamps.
@@ -98,6 +99,9 @@ def main():
     parser.add_argument("folder", nargs="?", help="Folder path to process. If omitted, a folder picker is shown.")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be renamed, but don't actually rename files.")
     parser.add_argument("--console", action="store_true", help="Run in console mode and pause at the end (useful when run from a batch file).")
+    parser.add_argument("--shadow-core", action="store_true", help="Read-only PhotoArchiveCore comparison; never renames files.")
+    parser.add_argument("--shadow-archive-inventory", help="Required JSON inventory/reservation context for Core sequence allocation.")
+    parser.add_argument("--shadow-events-dir", help="Optional external directory for shadow proposal-event records.")
     args = parser.parse_args()
 
     # Configure logging to write to stdout so it appears in the console opened by the .bat file.
@@ -114,7 +118,10 @@ def main():
         root.withdraw()
         folder = filedialog.askdirectory(title="Select Folder to Rename Files")
 
-    if folder:
+    if folder and args.shadow_core:
+        logging.info("PhotoArchiveCore shadow mode: no files, metadata, or application state will be changed.\n")
+        logging.info(format_comparisons(shadow_compare(folder, args.shadow_archive_inventory, args.shadow_events_dir)))
+    elif folder:
         logging.info(f"Processing files in folder: {folder}\n")
         rename_files_in_folder(folder, dry_run=args.dry_run)
     else:

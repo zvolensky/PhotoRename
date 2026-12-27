@@ -81,3 +81,36 @@ The existing `test_rename.py` and `test_console.py` files are demonstration scri
 
 - The script uses `os.path.getctime()` for file timestamps. On some platforms, this may represent metadata change time rather than the original creation date.
 - This tool does not currently extract EXIF metadata from photos.
+
+## PhotoArchiveCore shadow mode
+
+PhotoArchiveCore integration is opt-in and read-only. Install the approved local wheel with the
+pinned dependency in `requirements-photoarchive-shadow.txt`, then run:
+
+```powershell
+py -3 PhotoRename.py "C:\synthetic-test-folder" --shadow-core --shadow-archive-inventory "C:\test-context\archive.json" --shadow-events-dir "C:\test-events"
+```
+
+Shadow mode does not call the rename path. It prints JSON comparison rows for the original name,
+existing PhotoRename proposal, Core proposal, filename-date provenance, filesystem creation-time
+observation, sequence evidence, collision warnings, and validation results. It does not read EXIF,
+so capture metadata is explicitly reported as unread; filesystem creation time is never treated as
+capture-date evidence.
+
+The required context is an explicitly supplied JSON file; missing context blocks Core allocation
+rather than assuming an empty archive. It contains `archive_id`, `inventory`, and optional
+`reservations`, for example:
+
+```json
+{
+  "archive_id": "synthetic-archive",
+  "inventory": [{"year": 1995, "month": 4, "relative_path": "1995-04-003-UNK.jpg"}],
+  "reservations": [{"year": 1995, "month": 4, "sequence": 4, "relative_path": "1995-04-004-UNK.jpg"}]
+}
+```
+
+`--shadow-events-dir` is optional but must be outside the selected folder. It appends
+Core-compatible proposal events with `outcome: planned`, `shadow_only: true`, and
+`physical_rename_occurred: false`; those records never assert a completed rename. If the library
+is absent or not exactly v0.1.1, shadow mode reports that validation result and leaves normal
+PhotoRename behavior unaffected.
