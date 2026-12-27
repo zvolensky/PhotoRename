@@ -42,6 +42,7 @@ import tkinter as tk
 from tkinter import filedialog
 from photoarchive_shadow import format_comparisons, shadow_compare
 from photoarchive_transfer_plan import plan_transfer, write_transfer_plan
+from photoarchive_transfer_execute import execute_transfer_plan, write_execution_events
 
 def rename_files_in_folder(folder_path, dry_run=False):
     """Rename files in `folder_path` using creation timestamps.
@@ -108,6 +109,10 @@ def main():
     parser.add_argument("--transfer-archive-root", help="Existing archive root; only proposed annual folders are inspected.")
     parser.add_argument("--transfer-archive-id", help="Persistent archive UUID/identity required for Core allocation.")
     parser.add_argument("--transfer-plan-output", help="Optional JSON file for a non-mutating transfer plan.")
+    parser.add_argument("--execute-transfer-plan", help="Synthetic-test-only JSON plan to execute with verified copy/delete safeguards.")
+    parser.add_argument("--execution-archive-root", help="Archive root for synthetic transfer execution.")
+    parser.add_argument("--synthetic-test-root", help="Marked synthetic root required for execution.")
+    parser.add_argument("--execution-events-output", help="Optional JSONL output for execution events.")
     args = parser.parse_args()
 
     # Configure logging to write to stdout so it appears in the console opened by the .bat file.
@@ -117,6 +122,13 @@ def main():
     logging.root.addHandler(handler)
     logging.root.setLevel(logging.INFO)
 
+    if args.execute_transfer_plan:
+        plan = json.loads(open(args.execute_transfer_plan, encoding="utf-8").read())
+        events = execute_transfer_plan(plan, args.execution_archive_root or "", args.synthetic_test_root or "")
+        logging.info(json.dumps(events, sort_keys=True))
+        if args.execution_events_output:
+            write_execution_events(args.execution_events_output, events)
+        return
     if args.plan_transfer:
         plan = plan_transfer(args.plan_transfer, args.transfer_archive_root or "", args.transfer_archive_id or "")
         logging.info(json.dumps(plan, sort_keys=True))

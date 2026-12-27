@@ -46,3 +46,21 @@ The future controlled workflow would be:
 
 No IDrive configuration, source cleanup behavior, email credential handling, or face-recognition
 implementation changes are proposed by this phase.
+
+## Phase 4.4C hardening and synthetic executor
+
+Planning now mirrors the existing transfer's recursive discovery and excludes `Quick Share` paths.
+It treats an absent annual folder as a known new destination (not an unavailable archive), scans
+nested entries where present for hashes and filename collisions, reserves every accepted canonical
+or allocated name in the batch, and flags incoming SHA-256 duplicates. ExifTool DateTimeOriginal is
+preferred; CreateDate and ModifyDate are retained as separate evidence and conflicts are reported.
+
+`--execute-transfer-plan` is a separate controlled executor. It is hard-restricted to a directory
+containing `.photoarchive_synthetic_test_root`, takes an archive lock, revalidates source bytes and
+destination availability, uses a same-directory temporary copy plus non-overwriting hard-link
+publication, verifies final bytes, and deletes only the individually verified source. It produces
+started/succeeded/failed Core events; execution-level `deferred` is represented by Core `blocked`.
+Videos, notifications, and face recognition remain deferred to their existing future workflow.
+
+See [PROPOSED_DAILY_TRANSFER_REPLACEMENT.md](PROPOSED_DAILY_TRANSFER_REPLACEMENT.md) for the
+uninstalled production deployment design.

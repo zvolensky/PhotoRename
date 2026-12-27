@@ -9,7 +9,7 @@ from photoarchive_transfer_plan import extract_capture_evidence, plan_transfer
 def jpeg_with_datetime(value="2025:12:31 23:59:58"):
     raw = value.encode("ascii") + b"\0"
     tiff = struct.pack("<2sHIH", b"II", 42, 8, 1)
-    tiff += struct.pack("<HHII", 0x0132, 2, len(raw), 26) + struct.pack("<I", 0) + raw
+    tiff += struct.pack("<HHII", 0x9003, 2, len(raw), 26) + struct.pack("<I", 0) + raw
     return b"\xff\xd8" + b"Exif\x00\x00" + tiff
 
 
@@ -34,6 +34,17 @@ class TransferPlanTests(unittest.TestCase):
             self.assertIsNone(by_name["phone.jpg"]["postprocessing_hash_sha256"])
             self.assertEqual((source / "phone.jpg").read_bytes(), jpeg_with_datetime())
 
+    def test_recursive_quick_share_batch_duplicate_and_nested_collision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/"source"; archive=root/"archive"; source.mkdir(); (source/"nested").mkdir(); (source/"Quick Share").mkdir(); self._folder(archive,2025)
+            (source/"nested"/"20250102.jpg").write_bytes(b"same"); (source/"20250103.jpg").write_bytes(b"same"); (source/"Quick Share"/"20250104.jpg").write_bytes(b"skip")
+            nested=self._folder(archive,2025)/"nested"; nested.mkdir(); (nested/"2025-01-001-02.jpg").write_bytes(b"existing")
+            plan=plan_transfer(str(source),str(archive),"synthetic-archive"); by_name={item["source_relative_path"]:item for item in plan}
+            self.assertIn("quick_share_excluded",by_name["Quick Share\\20250104.jpg"]["validation_results"])
+            self.assertIn("sha256_exact_incoming_batch",[item["duplicate_content"]["kind"] for item in by_name.values() if item["duplicate_content"]])
+            self.assertEqual(by_name["nested\\20250102.jpg"]["proposed_filename"],None)
+            self.assertEqual(by_name["20250103.jpg"]["proposed_filename"],"2025-01-002-03.jpg")
+
     def test_uncertain_duplicate_missing_inventory_and_video_require_review(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); source = root / "source"; archive = root / "archive"; source.mkdir(); archive.mkdir()
@@ -48,7 +59,7 @@ class TransferPlanTests(unittest.TestCase):
             self.assertIn("video_handling_remains_existing_transfer_workflow", by_name["movie.mp4"]["validation_results"])
             (source / "20260102.jpg").write_bytes(b"new")
             missing = {item["source_filename"]: item for item in plan_transfer(str(source), str(archive), "synthetic-archive")}["20260102.jpg"]
-            self.assertIn("destination inventory unavailable", missing["validation_results"][1])
+            self.assertIn("new_annual_destination_folder", missing["validation_results"])
 
     def test_capture_evidence_does_not_treat_filesystem_time_as_capture(self):
         with tempfile.TemporaryDirectory() as temp:
