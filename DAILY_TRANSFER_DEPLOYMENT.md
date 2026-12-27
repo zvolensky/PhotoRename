@@ -1,7 +1,11 @@
 # Daily media transfer replacement — prepared, not deployed
 
-`Copy daily pictures and videos - PhotoArchiveCore.bat` is the replacement candidate. It is not
-installed, scheduled, or connected to the original `Copy daily pictures and videos.bat`.
+`Copy daily pictures and videos - PhotoArchiveCore.bat` is the replacement launcher. Install a copy
+as `C:\Users\Thomas Zvolensky\Documents\Batch files\Copy daily pictures and videos - PhotoArchiveCore.bat`;
+the original `Copy daily pictures and videos.bat` remains byte-for-byte unchanged. The replacement
+uses the explicitly configured `C:\Python314\python.exe` and PhotoRename application folder, so its
+location beside the original batch does not alter Python imports or launcher behavior. Installing it
+does not change the scheduled task.
 
 ## Pilot configuration
 
@@ -48,7 +52,8 @@ requires separate approval and is reversible by restoring the original task acti
 
 ## Deployment and rollback
 
-After separate final approval, retain the original batch unchanged and update the single existing
-scheduled task only to invoke this replacement as `/unattended "C:\external\config.json"`. Rollback
-is simply restoring the exported task XML or its original batch action; retain external plans,
-append-only operation logs, and verified backups. Do not create a second scheduled task.
+After separate final approval and a successful disposable launch from the installed batch location,
+retain the original batch unchanged and update the single existing scheduled task only to invoke this
+replacement as `/unattended "C:\external\config.json"`. Rollback is simply restoring the exported
+task XML or its original batch action; retain external plans, append-only operation logs, and verified
+backups. Do not create a second scheduled task.
