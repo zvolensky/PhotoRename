@@ -31,7 +31,9 @@ def load_config(path):
 def run_pilot_config(path):
     config=load_config(path)
     transaction_id=str(uuid.uuid4())
-    plan=plan_transfer(config["source_root"],config["archive_root"],config["archive_uuid"],transaction_id);write_transfer_plan(config["plan_location"],plan)
+    configured_plan=Path(config["plan_location"])
+    plan_path=configured_plan.with_name(f"{configured_plan.stem}.{transaction_id}{configured_plan.suffix}")
+    plan=plan_transfer(config["source_root"],config["archive_root"],config["archive_uuid"],transaction_id);write_transfer_plan(plan_path,plan)
     # Unambiguous proposed records are passed automatically; executor still defers any exception on fresh revalidation.
     events=execute_transfer_plan(plan,config["archive_root"],config["synthetic_test_root"],config["operations_log"],retain_sources=True,transaction_id=transaction_id)
-    return transaction_id,plan,events
+    return transaction_id,str(plan_path),plan,events

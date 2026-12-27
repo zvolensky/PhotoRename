@@ -19,7 +19,8 @@ source deletion.
    .\Copy daily pictures and videos - PhotoArchiveCore.bat /pilot "D:\disposable-media-pilot\pilot-config.json"
    ```
 
-The runner first writes the non-mutating plan to the configured external plan location. It then
+The runner first writes the non-mutating plan to a transaction-specific JSON file beside the
+configured external plan location. It then
 automatically processes only unambiguous image records: supported capture date, complete and
 available annual inventory, no duplicate content, no collision, and a validated Core proposal.
 Unknown dates, exact duplicates, collisions, unavailable inventory, videos, unsupported files, and
