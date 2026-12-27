@@ -31,7 +31,7 @@ class TransferExecutionTests(unittest.TestCase):
             item.write_bytes(b"before");plan=self._plan(source,archive);Path(plan[0]["destination_path"]).write_bytes(b"collision")
             collision=execute_transfer_plan(plan,str(archive),str(root));self.assertEqual(collision[-1]["outcome"],"failed");self.assertTrue(item.exists())
             (archive/".photoarchive_transfer.lock").write_text("locked")
-            locked=execute_transfer_plan(plan,str(archive),str(root));self.assertEqual(locked[0]["outcome"],"deferred")
+            locked=execute_transfer_plan(plan,str(archive),str(root));self.assertEqual(locked[0]["execution_outcome"],"deferred")
         finally:temp.cleanup()
 
     def test_interruption_recovery_and_duplicate_deferred(self):
@@ -42,6 +42,36 @@ class TransferExecutionTests(unittest.TestCase):
             (source/"a.jpg").write_bytes(b"same");(source/"b.jpg").write_bytes(b"same")
             events=execute_transfer_plan(self._plan(source,archive),str(archive),str(root))
             self.assertIn("deferred",[event["execution_outcome"] for event in events])
+        finally:temp.cleanup()
+
+    def test_transaction_specific_recovery_containment_and_failed_log_are_fail_closed(self):
+        temp,root,source,archive=self._roots()
+        try:
+            year=archive/"2025"; first=year/".photoarchive-transfer-alpha-a.tmp"; second=year/".photoarchive-transfer-beta-b.tmp"
+            first.write_bytes(b"partial");second.write_bytes(b"partial")
+            self.assertEqual(recover_interrupted(str(archive),str(root),"alpha"),[str(first)])
+            self.assertFalse(first.exists());self.assertTrue(second.exists())
+            item=source/"20250102.jpg";item.write_bytes(b"safe")
+            plan=self._plan(source,archive)
+            outside=root.parent/"outside.jpg";plan[0]["destination_path"]=str(outside)
+            with self.assertRaises(ValueError):execute_transfer_plan(plan,str(archive),str(root))
+            self.assertTrue(item.exists())
+            plan=self._plan(source,archive);blocked=root/"blocked";blocked.write_text("not a directory")
+            events=execute_transfer_plan(plan,str(archive),str(root),str(blocked/"ops.jsonl"))
+            self.assertEqual(events[0]["execution_outcome"],"deferred");self.assertTrue(item.exists())
+        finally:temp.cleanup()
+
+    def test_pilot_records_started_and_completion_with_one_transaction(self):
+        temp,root,source,archive=self._roots()
+        try:
+            item=source/"20250102.jpg";item.write_bytes(b"pilot")
+            log=root/"external"/"operations.jsonl"
+            transaction_id="00000000-0000-0000-0000-000000000123"
+            events=execute_transfer_plan(self._plan(source,archive),str(archive),str(root),str(log),retain_sources=True,transaction_id=transaction_id)
+            self.assertTrue(item.exists());self.assertEqual([event["outcome"] for event in events],["started","succeeded"])
+            self.assertEqual({event["transaction_id"] for event in events},{transaction_id})
+            self.assertEqual([event["outcome"] for event in map(__import__("json").loads,log.read_text().splitlines())],["started","succeeded"])
+            self.assertEqual(events[-1]["execution_outcome"],"pilot_succeeded")
         finally:temp.cleanup()
 
     def test_copy_failure_retains_source(self):

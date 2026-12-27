@@ -1,0 +1,13 @@
+{
+  "archive_uuid": "replace-with-approved-persistent-archive-uuid",
+  "source_root": "D:\\disposable-media-pilot\\source",
+  "archive_root": "D:\\disposable-media-pilot\\archive",
+  "synthetic_test_root": "D:\\disposable-media-pilot",
+  "plan_location": "D:\\disposable-media-pilot\\external-logs\\transfer-plan.json",
+  "operations_log": "D:\\disposable-media-pilot\\external-logs\\operations.jsonl",
+  "authorization": {
+    "mode": "pilot_only",
+    "allow_source_deletion": false,
+    "transaction_id": "00000000-0000-0000-0000-000000000000"
+  }
+}

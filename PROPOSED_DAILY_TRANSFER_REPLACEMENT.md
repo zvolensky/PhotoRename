@@ -1,31 +1,58 @@
-# Proposed daily media transfer replacement — not installed
+# Controlled daily media transfer replacement — pilot prepared, not installed
 
-This is a deployment design, not an executable production replacement. The current scheduled
-`Copy daily pictures and videos.bat` is unchanged. No production path, credential, task, or email
-configuration is referenced here.
+`Copy daily pictures and videos - PhotoArchiveCore.bat` is an executable replacement candidate.
+It is deliberately limited to `/pilot` and an explicitly supplied JSON configuration. It has not
+replaced `Copy daily pictures and videos.bat`, has not been scheduled, and cannot enable production
+source deletion.
 
-## Required controlled flow
+## Pilot setup
 
-1. Run `PhotoRename.py --plan-transfer` against the Autosync source and configured archive root.
-   The plan recursively discovers files, excludes `Quick Share`, consults ExifTool DateTimeOriginal
-   first, preserves conflicting metadata evidence, and hashes only the relevant annual inventory.
-2. Persist the plan outside source/archive folders and obtain explicit review approval for every
-   record. Unknown dates, duplicates, collision warnings, and videos remain deferred.
-3. Invoke `--execute-transfer-plan` only after replacing its synthetic-root guard with an approved
-   production authorization mechanism. The executor must acquire the archive allocation lock,
-   rehash each source, revalidate the destination, copy to a same-directory temporary file, verify
-   size/SHA-256, atomically publish without overwrite, then delete that one source.
-4. Record started, succeeded, failed, and deferred events. Keep the pre-tag verified transfer hash
-   immutable. Run face recognition after publication; if it changes bytes or metadata, compute a
-   separate post-processing hash.
-5. Preserve the existing video, face-recognition, failure-email, and log-summary responsibilities.
-   Add plan approval, deferred reason, verified-transfer hash, and post-processing-hash fields.
+1. Make a disposable copy of the source and archive trees beneath one disposable root. Create the
+   empty marker file `.photoarchive_synthetic_test_root` at that root.
+2. Copy `transfer_config.example.json` outside both disposable source and archive roots. Set the
+   approved persistent archive UUID, the contained source/archive roots, external plan and JSONL
+   operation-log paths, and a newly generated UUID transaction ID. Authorization must be exactly
+   `pilot_only` with `allow_source_deletion: false`.
+3. Run:
 
-## Deployment gates
+   ```powershell
+   .\Copy daily pictures and videos - PhotoArchiveCore.bat /pilot "D:\disposable-media-pilot\pilot-config.json"
+   ```
 
-- Validate against a representative disposable archive with the actual face-tagging interpreter.
-- Review lock recovery, hard-link support, antivirus/locked-file behavior, notification failure,
-  and post-tag byte changes.
-- Confirm the approved archive UUID, root, plan-retention location, operator approval record, and
-  rollback/source-retention policy.
-- Replace the batch only after a separate approval; do not modify scheduled execution in Phase 4.4C.
+The runner first writes the non-mutating plan to the configured external plan location. It then
+automatically processes only unambiguous image records: supported capture date, complete and
+available annual inventory, no duplicate content, no collision, and a validated Core proposal.
+Unknown dates, exact duplicates, collisions, unavailable inventory, videos, unsupported files, and
+fresh revalidation failures are deferred with their source retained.
+
+Each accepted record emits a `started` event before copy work and a terminal `succeeded`, `failed`,
+or `deferred` event to the configured append-only external log. Both events use the configured
+transaction UUID. The executor checks root containment, holds the archive allocation lock, uses a
+same-directory temporary file and non-overwriting publication, validates source and destination
+size/SHA-256, and rehashes the source immediately before any possible removal. In pilot mode no
+source is removed. Interrupted temporary files can be recovered by transaction ID only.
+
+## Existing responsibilities retained
+
+The current video handling, face-recognition processing, transfer-summary email, and their
+credentials/configuration remain with the original batch workflow. This candidate does not call
+them. The operation record preserves the verified pre-tag transfer hash and reserves a distinct
+post-processing hash field. A disposable-fixture regression test exercised the installed
+`tag_faces1.py` writer and confirmed that tagging changes the file hash.
+
+## Production activation is intentionally unavailable
+
+There is no production authorization mode in this release. A future, separately approved change
+would need a production configuration with an approved archive UUID, explicit root allow-list,
+durable external plan/log retention, an operator authorization record, a source-deletion policy,
+and integration tests for the existing video, tagging, email, and notification flow. Until then,
+the only executable mode retains sources and rejects roots outside the marked disposable fixture.
+
+## Rollback
+
+No rollback action is currently needed: the original batch and scheduled task are untouched. If a
+future approved pilot installation is reverted, point the scheduled task or shortcut back to the
+unchanged original `Copy daily pictures and videos.bat`, remove the replacement invocation, and
+retain the external plan and append-only operation log for audit. Never delete a source as part of
+rollback; review any `started` records lacking a terminal event and use transaction-specific
+recovery only for disposable pilot temporary files.

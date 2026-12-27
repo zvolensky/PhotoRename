@@ -115,4 +115,6 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str)->list[dict[
         results.append(record)
     return results
 
-def write_transfer_plan(path:str,plan:list[dict[str,Any]])->None:Path(path).write_text(json.dumps(plan,indent=2,sort_keys=True),encoding="utf-8")
+def write_transfer_plan(path:str,plan:list[dict[str,Any]])->None:
+    target=Path(path);target.parent.mkdir(parents=True,exist_ok=True)
+    target.write_text(json.dumps(plan,indent=2,sort_keys=True),encoding="utf-8")

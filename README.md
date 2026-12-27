@@ -118,5 +118,8 @@ PhotoRename behavior unaffected.
 ## Transfer planning
 
 See [TRANSFER_PLANNING.md](TRANSFER_PLANNING.md) for the read-only
-`--plan-transfer` preflight interface and the proposed future transfer integration. It is not
-connected to `Copy daily pictures and videos.bat` and cannot publish or clean up media.
+`--plan-transfer` preflight interface and the controlled executor. The original
+`Copy daily pictures and videos.bat` remains unchanged. The separately supplied
+`Copy daily pictures and videos - PhotoArchiveCore.bat` is an executable *pilot-only* wrapper:
+it accepts only `/pilot` plus an explicit marked-synthetic configuration, retains all sources,
+and is not installed or scheduled by this phase.

@@ -62,5 +62,13 @@ publication, verifies final bytes, and deletes only the individually verified so
 started/succeeded/failed Core events; execution-level `deferred` is represented by Core `blocked`.
 Videos, notifications, and face recognition remain deferred to their existing future workflow.
 
-See [PROPOSED_DAILY_TRANSFER_REPLACEMENT.md](PROPOSED_DAILY_TRANSFER_REPLACEMENT.md) for the
-uninstalled production deployment design.
+## Phase 4.4D pilot preparation
+
+The executable candidate `Copy daily pictures and videos - PhotoArchiveCore.bat` accepts only a
+`/pilot` configuration. It requires an archive UUID, a UUID transaction ID, explicitly contained
+source/archive roots under a marked disposable root, and external plan and operation-log locations.
+It retains sources, logs `started` and terminal events during execution with the same transaction
+ID, and fails closed if the operation log cannot be opened. There is intentionally no production
+authorization or production source-deletion path. See
+[PROPOSED_DAILY_TRANSFER_REPLACEMENT.md](PROPOSED_DAILY_TRANSFER_REPLACEMENT.md) for setup,
+deferred-record policy, preserved video/email responsibilities, and rollback.
