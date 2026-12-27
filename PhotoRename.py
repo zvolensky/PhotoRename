@@ -43,7 +43,7 @@ from tkinter import filedialog
 from photoarchive_shadow import format_comparisons, shadow_compare
 from photoarchive_transfer_plan import plan_transfer, write_transfer_plan
 from photoarchive_transfer_execute import execute_transfer_plan, write_execution_events
-from photoarchive_transfer_config import run_pilot_config
+from photoarchive_transfer_config import run_daily_transfer_config, run_pilot_config
 
 def rename_files_in_folder(folder_path, dry_run=False):
     """Rename files in `folder_path` using creation timestamps.
@@ -115,6 +115,7 @@ def main():
     parser.add_argument("--synthetic-test-root", help="Marked synthetic root required for execution.")
     parser.add_argument("--execution-events-output", help="Optional JSONL output for execution events.")
     parser.add_argument("--run-transfer-config", help="Run only an explicit pilot-only transfer configuration.")
+    parser.add_argument("--run-daily-transfer-config", help="Run a configured daily-transfer pilot; production configurations are disabled.")
     args = parser.parse_args()
 
     # Configure logging to write to stdout so it appears in the console opened by the .bat file.
@@ -127,6 +128,9 @@ def main():
     if args.run_transfer_config:
         transaction_id, plan_path, plan, events = run_pilot_config(args.run_transfer_config)
         logging.info(json.dumps({"transaction_id": transaction_id, "plan_path": plan_path, "plan": plan, "events": events}, sort_keys=True))
+        return
+    if args.run_daily_transfer_config:
+        logging.info(json.dumps(run_daily_transfer_config(args.run_daily_transfer_config), sort_keys=True))
         return
     if args.execute_transfer_plan:
         plan = json.loads(open(args.execute_transfer_plan, encoding="utf-8").read())

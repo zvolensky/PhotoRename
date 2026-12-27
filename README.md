@@ -123,3 +123,6 @@ See [TRANSFER_PLANNING.md](TRANSFER_PLANNING.md) for the read-only
 `Copy daily pictures and videos - PhotoArchiveCore.bat` is an executable *pilot-only* wrapper:
 it accepts only `/pilot` plus an explicit marked-synthetic configuration, retains all sources,
 and is not installed or scheduled by this phase.
+
+See [DAILY_TRANSFER_DEPLOYMENT.md](DAILY_TRANSFER_DEPLOYMENT.md) for the complete replacement
+candidate, pilot configuration, fail-closed production configuration, and rollback procedure.

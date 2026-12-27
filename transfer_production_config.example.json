@@ -1,0 +1,25 @@
+{
+  "archive_uuid": "replace-with-approved-persistent-archive-uuid",
+  "source_root": "G:\\My Drive\\Autosync",
+  "archive_root": "C:\\Users\\Thomas Zvolensky\\Pictures",
+  "video_root": "D:\\Video\\Home Video",
+  "synthetic_test_root": "not-used-for-production",
+  "plan_location": "C:\\Users\\Thomas Zvolensky\\Documents\\MediaTransferLogs\\transfer-plan.json",
+  "operations_log": "C:\\Users\\Thomas Zvolensky\\Documents\\MediaTransferLogs\\operations.jsonl",
+  "authorization": {
+    "mode": "production",
+    "execution_enabled": false,
+    "allow_source_deletion": false
+  },
+  "tagging": {
+    "python_executable": "C:\\Users\\Thomas Zvolensky\\anaconda3\\envs\\tag_faces\\python.exe",
+    "script_path": "C:\\Users\\Thomas Zvolensky\\Documents\\Python Scripts\\tag_faces\\tag_faces1.py",
+    "timeout_seconds": 300
+  },
+  "notification": {
+    "mode": "smtp",
+    "credentials_path": "C:\\Users\\Thomas Zvolensky\\Documents\\OptimumCredentials\\optimum_mail.env",
+    "from": "configured-at-deployment",
+    "to": "configured-at-deployment"
+  }
+}

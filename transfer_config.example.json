@@ -2,11 +2,22 @@
   "archive_uuid": "replace-with-approved-persistent-archive-uuid",
   "source_root": "D:\\disposable-media-pilot\\source",
   "archive_root": "D:\\disposable-media-pilot\\archive",
+  "video_root": "D:\\disposable-media-pilot\\videos",
   "synthetic_test_root": "D:\\disposable-media-pilot",
   "plan_location": "D:\\disposable-media-pilot\\external-logs\\transfer-plan.json",
   "operations_log": "D:\\disposable-media-pilot\\external-logs\\operations.jsonl",
   "authorization": {
-    "mode": "pilot_only",
-    "allow_source_deletion": false
+    "mode": "pilot",
+    "allow_source_deletion": false,
+    "simulate_verified_source_deletion": false
+  },
+  "tagging": {
+    "python_executable": "C:\\path\\to\\tag_faces_python.exe",
+    "script_path": "C:\\path\\to\\tag_faces1.py",
+    "timeout_seconds": 300
+  },
+  "notification": {
+    "mode": "simulated",
+    "output_path": "D:\\disposable-media-pilot\\external-logs\\simulated-email.json"
   }
 }

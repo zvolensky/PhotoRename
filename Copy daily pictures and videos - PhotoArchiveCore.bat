@@ -1,12 +1,16 @@
 @echo off
 setlocal
-REM Proposed replacement. Not installed or scheduled by Phase 4.4D.
-REM Requires an explicitly supplied pilot-only JSON config and retains all sources.
+REM Complete replacement candidate. Not installed or scheduled.
+REM /pilot runs only a marked disposable configuration. /production is fail-closed.
+if /i "%~1"=="/production" goto :production
 if /i not "%~1"=="/pilot" goto :usage
 if "%~2"=="" goto :usage
-py -3 "%~dp0PhotoRename.py" --run-transfer-config "%~2"
+py -3 "%~dp0PhotoRename.py" --run-daily-transfer-config "%~2"
 exit /b %ERRORLEVEL%
+:production
+echo Production execution is disabled pending separate authorization.
+exit /b 3
 :usage
 echo Usage: "%~nx0" /pilot "C:\path\to\pilot-config.json"
-echo This command is pilot-only and retains source files.
+echo Pilot configuration may simulate verified deletion only inside a marked disposable root.
 exit /b 2

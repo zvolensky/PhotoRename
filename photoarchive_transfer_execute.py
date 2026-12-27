@@ -23,7 +23,7 @@ def _event(ops,record,tx,outcome,reason=None,pilot=False):
     source=ops.FileEvidence(record.get("source_path"),None,record.get("transfer_hash_sha256"),record.get("transfer_size_bytes"),"source unavailable" if not record.get("source_path") else None)
     dest=ops.FileEvidence(record.get("destination_path"),None,record.get("transfer_hash_sha256") if outcome=="succeeded" else None,record.get("transfer_size_bytes") if outcome=="succeeded" else None,"not published" if outcome!="succeeded" else None)
     core="blocked" if outcome=="deferred" else outcome
-    event=ops.OperationEvent(str(uuid.uuid4()),tx,datetime.now(timezone.utc),"PhotoRename/transfer-execute",ops.OperationType.COPY,ops.Outcome(core),source=source,destination=dest,evidence={"verified_transfer_hash_sha256":record.get("transfer_hash_sha256"),"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"pilot":pilot,"face_recognition":"preserved_external_responsibility","notification":"preserved_external_responsibility","reason":reason})
+    event=ops.OperationEvent(str(uuid.uuid4()),tx,datetime.now(timezone.utc),"PhotoRename/transfer-execute",ops.OperationType.COPY,ops.Outcome(core),source=source,destination=dest,evidence={"verified_transfer_hash_sha256":record.get("transfer_hash_sha256"),"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"media_kind":record.get("media_kind","image"),"pilot":pilot,"face_recognition":"preserved_external_responsibility","notification":"preserved_external_responsibility","reason":reason})
     event.validate();return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":tx,"correlation_id":correlation_id,"proposal_event_id":proposal_event_id,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":"copy","outcome":event.outcome.value,"execution_outcome":("pilot_succeeded" if pilot and outcome=="succeeded" else outcome),"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":dest.observed_path,"sha256":dest.sha256,"size":dest.size,"unavailable_reason":dest.unavailable_reason},"evidence":dict(event.evidence)}
 def _append(path,event):
     if path:
@@ -44,12 +44,13 @@ def recover_interrupted(archive_root,synthetic_root,transaction_id=None):
     pattern=f".photoarchive-transfer-{transaction_id}-*.tmp" if transaction_id else ".photoarchive-transfer-*.tmp";removed=[]
     for temp in root.rglob(pattern):temp.unlink();removed.append(str(temp))
     return removed
-def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,retain_sources=False,transaction_id=None):
+def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,retain_sources=False,transaction_id=None,destination_roots=None,allow_videos=False):
     core,error=_core();root,guard=Path(archive_root),Path(synthetic_root);tx=transaction_id or str(uuid.uuid4())
     if error:return [{"transaction_id":tx,"execution_outcome":"deferred","reason":error}]
     try:uuid.UUID(tx)
     except (ValueError,TypeError,AttributeError):raise ValueError("transaction_id must be a UUID")
-    if not (guard/MARKER).is_file() or not _inside(root,guard) or any(not _inside(r.get("source_path","."),guard) or (r.get("destination_path") is not None and not _inside(r["destination_path"],root)) for r in plan):raise ValueError("execution is restricted to marked synthetic roots and configured containment")
+    destinations=[Path(value) for value in (destination_roots or [root])]
+    if not (guard/MARKER).is_file() or not _inside(root,guard) or any(not _inside(r.get("source_path","."),guard) or (r.get("destination_path") is not None and not any(_inside(r["destination_path"],allowed) for allowed in destinations)) for r in plan):raise ValueError("execution is restricted to marked synthetic roots and configured containment")
     try:
         _prepare_log(events_path)
     except OSError as exc:
@@ -60,7 +61,8 @@ def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,reta
     try:
         with _lock(root):
             for record in plan:
-                if not record.get("proposed_filename") or record.get("duplicate_content") or record.get("source_filename","").lower().endswith(".mp4"):
+                is_video=record.get("media_kind")=="video"
+                if not record.get("proposed_filename") or record.get("duplicate_content") or (is_video and not allow_videos):
                     add(record,"deferred","record requires review or existing video workflow");continue
                 source,destination=Path(record["source_path"]),Path(record["destination_path"]);add(record,"started")
                 temporary=None
