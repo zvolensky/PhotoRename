@@ -34,6 +34,7 @@ def _result_state(record):
     if action=="renamed": return "Renamed", "Completed successfully; destination verified"
     if "preview_changed_requires_new_confirmation" in validations: return "Stale preview", "Preview changed during revalidation; no rename performed"
     if "rename_failed:" in validations: return "Failed", next((value for value in record.get("validation_results",[]) if value.startswith("rename_failed:")), "Rename failed; source retained")
+    if record.get("duplicate_evidence"): return "Exact duplicate", "identical file bytes (SHA-256); see matching paths"
     if action=="preserve": return "Preserved", "Canonical filename preserved"
     if action=="defer": return "Deferred", "; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:])
     return "Review", "; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:])
@@ -42,7 +43,7 @@ def _show_preview(root, records, allow_apply, manual_dates=None, results_mode=Fa
     if results_mode:
         renamed=sum(_result_state(record)[0]=="Renamed" for record in records)
         preserved=sum(_result_state(record)[0]=="Preserved" for record in records)
-        deferred=sum(_result_state(record)[0]=="Deferred" for record in records)
+        deferred=sum(_result_state(record)[0] in {"Deferred","Exact duplicate"} for record in records)
         failed=sum(_result_state(record)[0] in {"Failed","Stale preview"} for record in records)
         heading=f"Renamed: {renamed}    Preserved: {preserved}    Deferred: {deferred}    Failed/stale: {failed}"
         title="PhotoRename results"
@@ -52,13 +53,14 @@ def _show_preview(root, records, allow_apply, manual_dates=None, results_mode=Fa
         title="PhotoRename preview"
     window=tk.Toplevel(root);window.title(title);width=min(1100,max(800,root.winfo_screenwidth()-100));height=min(700,max(450,root.winfo_screenheight()-180));window.geometry(f"{width}x{height}");window.minsize(700,400)
     ttk.Label(window,text=heading).pack(anchor="w",padx=12,pady=8)
-    frame=ttk.Frame(window);frame.pack(fill="both",expand=True,padx=12);tree=ttk.Treeview(frame,columns=("status","original","proposed","reason"),show="headings");
-    for column,title,size in (("status","Status",120),("original","Original",260),("proposed","Proposed",260),("reason","Reason",420)):tree.heading(column,text=title);tree.column(column,width=size,stretch=True)
+    frame=ttk.Frame(window);frame.pack(fill="both",expand=True,padx=12);tree=ttk.Treeview(frame,columns=("status","original","proposed","matches","reason"),show="headings");
+    for column,title,size in (("status","Status",140),("original","Original",260),("proposed","Proposed",260),("matches","Exact matches",420),("reason","Reason",420)):tree.heading(column,text=title);tree.column(column,width=size,stretch=True)
     vertical=ttk.Scrollbar(frame,orient="vertical",command=tree.yview);horizontal=ttk.Scrollbar(frame,orient="horizontal",command=tree.xview);tree.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set);tree.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew");frame.rowconfigure(0,weight=1);frame.columnconfigure(0,weight=1)
     for record in records:
+        matches=record.get("duplicate_evidence",{}).get("matches",[])
         if results_mode: status,reason=_result_state(record)
-        else: status={"rename":"Rename","preserve":"Preserve","defer":"Review"}.get(record.get("action"),"Review");reason="; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:])
-        tree.insert("", "end", values=(status,record.get("source_filename",""),record.get("proposed_filename") or "",reason))
+        else: status="Exact duplicate" if matches else {"rename":"Rename","preserve":"Preserve","defer":"Review"}.get(record.get("action"),"Review");reason=("identical file bytes (SHA-256); review duplicate" if matches else "; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:]))
+        tree.insert("", "end", values=(status,record.get("source_filename",""),record.get("proposed_filename") or "", " | ".join(matches),reason))
     choice=[False]; updates={}; buttons=ttk.Frame(window);buttons.pack(fill="x",padx=12,pady=10)
     def close(value=False):choice[0]=value;window.destroy()
     def set_date():

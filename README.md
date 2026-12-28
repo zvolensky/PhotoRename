@@ -38,6 +38,8 @@ For a selected row deferred only because capture-date evidence is missing, use *
 
 After Apply, the results window reports each file as Renamed, Preserved, Deferred, Failed, or Stale preview. Successful rows show verified completion and the results window provides only Close; date-entry and Apply controls are available only in the planning preview.
 
+Exact duplicates are identified by SHA-256 byte equality, never visual similarity. Every matching archive or incoming-batch relative path is retained in the evidence and shown in the horizontally scrollable Exact matches column; duplicate rows remain deferred and cannot be overridden.
+
 Run the complete disposable regression suite:
 
 ```powershell

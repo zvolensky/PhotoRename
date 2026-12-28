@@ -74,4 +74,18 @@ class TestPhotoRename(unittest.TestCase):
         self.assertEqual(PhotoRename._result_state({"action":"rename","validation_results":["rename_failed: destination unavailable"]})[0],"Failed")
         self.assertEqual(PhotoRename._result_state({"action":"rename","validation_results":["preview_changed_requires_new_confirmation"]})[0],"Stale preview")
         self.assertEqual(PhotoRename._result_state({"action":"preserve"})[0],"Preserved")
+
+    def test_duplicate_evidence_keeps_all_archive_matches_and_labels_exact_duplicate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,_=self._config(root,archive)
+            payload=b"same bytes"; (year/"2026-12-001-UNK.jpg").write_bytes(payload); (year/"2026-12-002-15.jpg").write_bytes(payload); incoming=year/"IMG_20261215_080000.jpg"; incoming.write_bytes(payload)
+            record=plan_standalone(str(year),str(config),selected_paths=[str(incoming)])[0]
+            self.assertEqual(record["action"],"defer"); self.assertEqual(record["duplicate_evidence"]["kind"],"archive"); self.assertEqual(len(record["duplicate_evidence"]["matches"]),2); self.assertIn("identical file bytes",PhotoRename._result_state(record)[1])
+
+    def test_selected_batch_duplicates_are_all_deferred_but_distinct_burst_bytes_are_not(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,_=self._config(root,archive)
+            first=year/"IMG_20261215_080000.jpg"; second=year/"IMG_20261215_080001.jpg"; first.write_bytes(b"burst-a"); second.write_bytes(b"burst-a")
+            records=plan_standalone(str(year),str(config),selected_paths=[str(first),str(second)]); self.assertTrue(all(r["action"]=="defer" for r in records)); self.assertTrue(all(r["duplicate_evidence"]["kind"]=="incoming_batch" for r in records)); self.assertEqual(records[0]["duplicate_evidence"]["matches"],[first.name,second.name])
+            second.write_bytes(b"burst-b"); distinct=plan_standalone(str(year),str(config),selected_paths=[str(first),str(second)]); self.assertTrue(all(r["action"]=="rename" for r in distinct)); self.assertNotEqual(distinct[0]["transfer_hash_sha256"],distinct[1]["transfer_hash_sha256"])
 if __name__=="__main__":unittest.main()

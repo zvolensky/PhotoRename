@@ -80,7 +80,7 @@ def _inventory(root: Path, year: int, excluded: set[Path], selected_sizes: set[i
             bucket = sequence.SequenceBucket(archive_id, year, parsed.display_month)
             inventory.append(sequence.SequenceInventoryItem(bucket, item.name, parsed.is_finalized_name))
         if item.resolve() not in excluded and item.stat().st_size in selected_sizes:
-            digest, _ = hashes.sha256_file(item); digests[digest] = str(item.relative_to(folder))
+            digest, _ = hashes.sha256_file(item); digests.setdefault(digest, []).append(str(item.relative_to(folder)))
     return inventory, digests, names
 
 
@@ -97,7 +97,7 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
     filenames, _, sequence = core; from photoarchive_core import hashes, provenance
     if progress: progress(0,len(files),"Reading capture evidence")
     dates=batch_tool_dates([path for path in files if path.suffix.casefold() in IMAGE_EXTENSIONS])
-    root = Path(config["archive_root"]).resolve(); excluded = {p.resolve() for p in files}; state: dict[int, tuple[list[Any], dict[str, str], set[str]]] = {}; reservations = []; seen: dict[str, str] = {}; candidates = []; selected_sizes=set()
+    root = Path(config["archive_root"]).resolve(); excluded = {p.resolve() for p in files}; state: dict[int, tuple[list[Any], dict[str, list[str]], set[str]]] = {}; reservations = []; candidates = []; selected_sizes=set()
     folder_year=int(folder.name) if folder.name.isdigit() and len(folder.name)==4 else None
     for index,path in enumerate(files,1):
         if cancelled and cancelled(): raise InterruptedError("preview cancelled")
@@ -133,11 +133,23 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
             record["validation_results"].append("unsupported_or_conflicting_capture_date_requires_review"); results.append(record); continue
         candidates.append((historical, _time_key(record), path.name.casefold(), record))
     parser = filenames.FilenameParser()
-    for historical, _, _, record in sorted(candidates, key=lambda item: (item[0].year, item[0].month, item[0].day or 0, *item[1], item[2])):
+    ordered_candidates=sorted(candidates, key=lambda item: (item[0].year, item[0].month, item[0].day or 0, *item[1], item[2]))
+    candidate_groups: dict[str,list[dict[str,Any]]] = {}
+    for _, _, _, record in ordered_candidates:
+        candidate_groups.setdefault(record["transfer_hash_sha256"], []).append(record)
+    eligible=[]
+    for digest, group in candidate_groups.items():
+        if len(group) > 1:
+            matches=[record["source_relative_path"] for record in group]
+            for record in group:
+                record["duplicate_evidence"]={"kind":"incoming_batch","sha256":digest,"matches":sorted(matches,key=str.casefold),"description":"identical file bytes (SHA-256)"}
+                record["validation_results"].append("exact_duplicate_incoming_batch_requires_review")
+                results.append(record)
+        else:
+            eligible.append(group[0])
+    for record in eligible:
+        historical=next(item[0] for item in ordered_candidates if item[3] is record)
         source = Path(record["source_path"]); digest = record["transfer_hash_sha256"]
-        if digest in seen:
-            record["validation_results"].append("exact_duplicate_in_selected_folder_requires_review"); results.append(record); continue
-        seen[digest] = record["source_filename"]
         if source.parent.resolve() != (root / str(historical.year)).resolve():
             record["validation_results"].append("outside_configured_isolated_annual_archive_scope"); results.append(record); continue
         try:
@@ -145,6 +157,7 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
                 state[historical.year] = _inventory(root, historical.year, excluded, selected_sizes, config["archive_uuid"], sequence, hashes)
             inventory, known, names = state[historical.year]
             if digest in known:
+                record["duplicate_evidence"]={"kind":"archive","sha256":digest,"matches":sorted(known[digest],key=str.casefold),"description":"identical file bytes (SHA-256)"}
                 record["validation_results"].append("exact_duplicate_in_archive_requires_review"); results.append(record); continue
             parsed = parser.parse(source.name)
             bucket = sequence.SequenceBucket(config["archive_uuid"], historical.year, historical.month)
