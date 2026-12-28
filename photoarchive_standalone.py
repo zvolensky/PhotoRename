@@ -92,6 +92,15 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
         digest, size = hashes.sha256_file(path); record["transfer_hash_sha256"], record["transfer_size_bytes"] = digest, size
         evidence = extract_capture_evidence(path, filenames, dates.get(str(path.resolve()),{})); record["capture_evidence"] = evidence
         historical = _historical(evidence, provenance)
+        parsed = filenames.FilenameParser().parse(path.name)
+        # Finalized archive names are immutable here, even if later evidence disagrees.
+        if parsed.is_finalized_name:
+            record["proposed_filename"] = path.name; record["destination_path"] = str(path); record["action"] = "preserve"; record["validation_results"].append("canonical_filename_preserved")
+            if historical is None:
+                record["validation_results"].append("canonical_filename_capture_evidence_unavailable")
+            elif (parsed.historical_year, parsed.display_month) != (historical.year, historical.month):
+                record["validation_results"].append("canonical_filename_conflicts_with_capture_evidence_preserved")
+            results.append(record); continue
         if historical is None or evidence.get("conflicts"):
             record["validation_results"].append("unsupported_or_conflicting_capture_date_requires_review"); results.append(record); continue
         candidates.append((historical, _time_key(record), path.name.casefold(), record))
@@ -110,8 +119,6 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
             if digest in known:
                 record["validation_results"].append("exact_duplicate_in_archive_requires_review"); results.append(record); continue
             parsed = parser.parse(source.name)
-            if parsed.is_finalized_name and parsed.historical_year == historical.year and parsed.display_month == historical.month:
-                record["proposed_filename"] = source.name; record["destination_path"] = str(source); record["action"] = "preserve"; record["validation_results"].append("canonical_filename_preserved"); results.append(record); continue
             bucket = sequence.SequenceBucket(config["archive_uuid"], historical.year, historical.month)
             proposal = sequence.propose_canonical_sequence(bucket, inventory, reservations, historical, source.suffix, parsed.filename_description)
             if proposal.proposed_filename.casefold() in names:

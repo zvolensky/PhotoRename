@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse, json, logging, sys
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 from photoarchive_shadow import format_comparisons, shadow_compare
 from photoarchive_standalone import execute_standalone, plan_standalone
 from photoarchive_transfer_config import plan_daily_transfer_config, run_daily_transfer_config, run_pilot_config
@@ -28,6 +28,21 @@ def _preview_text(records):
         if len(deferred)>100:lines.append(f"... {len(deferred)-100} additional deferred items omitted")
     return "\n".join(lines)
 
+def _show_preview(root, records, allow_apply):
+    proposed=sum(record.get("action")=="rename" for record in records); preserved=sum(record.get("action")=="preserve" for record in records); deferred=len(records)-proposed-preserved
+    window=tk.Toplevel(root);window.title("PhotoRename preview");width=min(1100,max(800,root.winfo_screenwidth()-100));height=min(700,max(450,root.winfo_screenheight()-180));window.geometry(f"{width}x{height}");window.minsize(700,400)
+    ttk.Label(window,text=f"Proposed renames: {proposed}    Preserved canonical names: {preserved}    Deferred: {deferred}").pack(anchor="w",padx=12,pady=8)
+    frame=ttk.Frame(window);frame.pack(fill="both",expand=True,padx=12);tree=ttk.Treeview(frame,columns=("status","original","proposed","reason"),show="headings");
+    for column,title,size in (("status","Status",120),("original","Original",260),("proposed","Proposed",260),("reason","Reason",420)):tree.heading(column,text=title);tree.column(column,width=size,stretch=True)
+    vertical=ttk.Scrollbar(frame,orient="vertical",command=tree.yview);horizontal=ttk.Scrollbar(frame,orient="horizontal",command=tree.xview);tree.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set);tree.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew");frame.rowconfigure(0,weight=1);frame.columnconfigure(0,weight=1)
+    for record in records:
+        status={"rename":"Rename","preserve":"Preserve","defer":"Review"}.get(record.get("action"),"Review");reason="; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:]);tree.insert("", "end", values=(status,record.get("source_filename",""),record.get("proposed_filename") or "",reason))
+    choice=[False];buttons=ttk.Frame(window);buttons.pack(fill="x",padx=12,pady=10)
+    def close(value=False):choice[0]=value;window.destroy()
+    ttk.Button(buttons,text="Cancel",command=lambda:close(False)).pack(side="right")
+    if allow_apply:ttk.Button(buttons,text="Apply reviewed renames",command=lambda:close(True)).pack(side="right",padx=(0,8))
+    window.protocol("WM_DELETE_WINDOW",lambda:close(False));window.transient(root);window.grab_set();root.wait_window(window);return choice[0]
+
 def _run_gui(config_path):
     root=tk.Tk();root.withdraw();folder=filedialog.askdirectory(title="Select Folder to Preview")
     if not folder:return
@@ -43,14 +58,10 @@ def _run_gui(config_path):
     finally:
         if progress.winfo_exists():progress.destroy()
     proposed={record["source_path"]:record["destination_path"] for record in records if record.get("action")=="rename"}
-    preview=_preview_text(records)
-    if not proposed:
-        messagebox.showinfo("PhotoRename preview",preview);return
-    messagebox.showinfo("PhotoRename preview",preview+"\n\nOnly the configured annual archive folder is eligible for in-place rename.")
-    if not messagebox.askyesno("Confirm archive rename","Apply exactly these in-place archive renames? The archive will be revalidated under its lock."):
+    if not _show_preview(root,records,bool(proposed)):
         return
     completed=execute_standalone(folder,config_path,confirm=True,isolated_scope=True,expected=proposed)
-    messagebox.showinfo("PhotoRename result",_preview_text(completed))
+    _show_preview(root,completed,False)
 
 def main():
     parser=argparse.ArgumentParser(description="Preview or safely rename selected archive photos with PhotoArchiveCore.")
