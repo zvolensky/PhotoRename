@@ -36,6 +36,8 @@ For a selected row deferred only because capture-date evidence is missing, use *
 
 ## Validation
 
+After Apply, the results window reports each file as Renamed, Preserved, Deferred, Failed, or Stale preview. Successful rows show verified completion and the results window provides only Close; date-entry and Apply controls are available only in the planning preview.
+
 Run the complete disposable regression suite:
 
 ```powershell

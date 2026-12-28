@@ -68,4 +68,10 @@ class TestPhotoRename(unittest.TestCase):
             self.assertEqual(partial["action"],"rename");self.assertEqual(partial["proposed_filename"],"2026-02-001-UNK.jpg")
             invalid=plan_standalone(str(year),str(config),selected_paths=[str(item)],manual_dates={str(item):"2026-02-29"})[0]
             self.assertEqual(invalid["action"],"defer");self.assertTrue(any("valid calendar date" in value for value in invalid["validation_results"]))
+
+    def test_results_state_distinguishes_success_failure_and_stale_preview(self):
+        self.assertEqual(PhotoRename._result_state({"action":"renamed"})[0],"Renamed")
+        self.assertEqual(PhotoRename._result_state({"action":"rename","validation_results":["rename_failed: destination unavailable"]})[0],"Failed")
+        self.assertEqual(PhotoRename._result_state({"action":"rename","validation_results":["preview_changed_requires_new_confirmation"]})[0],"Stale preview")
+        self.assertEqual(PhotoRename._result_state({"action":"preserve"})[0],"Preserved")
 if __name__=="__main__":unittest.main()

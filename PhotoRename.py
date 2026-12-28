@@ -28,15 +28,37 @@ def _preview_text(records):
         if len(deferred)>100:lines.append(f"... {len(deferred)-100} additional deferred items omitted")
     return "\n".join(lines)
 
-def _show_preview(root, records, allow_apply, manual_dates=None):
-    proposed=sum(record.get("action")=="rename" for record in records); preserved=sum(record.get("action")=="preserve" for record in records); deferred=len(records)-proposed-preserved
-    window=tk.Toplevel(root);window.title("PhotoRename preview");width=min(1100,max(800,root.winfo_screenwidth()-100));height=min(700,max(450,root.winfo_screenheight()-180));window.geometry(f"{width}x{height}");window.minsize(700,400)
-    ttk.Label(window,text=f"Proposed renames: {proposed}    Preserved canonical names: {preserved}    Deferred: {deferred}").pack(anchor="w",padx=12,pady=8)
+def _result_state(record):
+    action=record.get("action")
+    validations=" ".join(record.get("validation_results",[])).lower()
+    if action=="renamed": return "Renamed", "Completed successfully; destination verified"
+    if "preview_changed_requires_new_confirmation" in validations: return "Stale preview", "Preview changed during revalidation; no rename performed"
+    if "rename_failed:" in validations: return "Failed", next((value for value in record.get("validation_results",[]) if value.startswith("rename_failed:")), "Rename failed; source retained")
+    if action=="preserve": return "Preserved", "Canonical filename preserved"
+    if action=="defer": return "Deferred", "; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:])
+    return "Review", "; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:])
+
+def _show_preview(root, records, allow_apply, manual_dates=None, results_mode=False):
+    if results_mode:
+        renamed=sum(_result_state(record)[0]=="Renamed" for record in records)
+        preserved=sum(_result_state(record)[0]=="Preserved" for record in records)
+        deferred=sum(_result_state(record)[0]=="Deferred" for record in records)
+        failed=sum(_result_state(record)[0] in {"Failed","Stale preview"} for record in records)
+        heading=f"Renamed: {renamed}    Preserved: {preserved}    Deferred: {deferred}    Failed/stale: {failed}"
+        title="PhotoRename results"
+    else:
+        proposed=sum(record.get("action")=="rename" for record in records); preserved=sum(record.get("action")=="preserve" for record in records); deferred=len(records)-proposed-preserved
+        heading=f"Proposed renames: {proposed}    Preserved canonical names: {preserved}    Deferred: {deferred}"
+        title="PhotoRename preview"
+    window=tk.Toplevel(root);window.title(title);width=min(1100,max(800,root.winfo_screenwidth()-100));height=min(700,max(450,root.winfo_screenheight()-180));window.geometry(f"{width}x{height}");window.minsize(700,400)
+    ttk.Label(window,text=heading).pack(anchor="w",padx=12,pady=8)
     frame=ttk.Frame(window);frame.pack(fill="both",expand=True,padx=12);tree=ttk.Treeview(frame,columns=("status","original","proposed","reason"),show="headings");
     for column,title,size in (("status","Status",120),("original","Original",260),("proposed","Proposed",260),("reason","Reason",420)):tree.heading(column,text=title);tree.column(column,width=size,stretch=True)
     vertical=ttk.Scrollbar(frame,orient="vertical",command=tree.yview);horizontal=ttk.Scrollbar(frame,orient="horizontal",command=tree.xview);tree.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set);tree.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew");frame.rowconfigure(0,weight=1);frame.columnconfigure(0,weight=1)
     for record in records:
-        status={"rename":"Rename","preserve":"Preserve","defer":"Review"}.get(record.get("action"),"Review");reason="; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:]);tree.insert("", "end", values=(status,record.get("source_filename",""),record.get("proposed_filename") or "",reason))
+        if results_mode: status,reason=_result_state(record)
+        else: status={"rename":"Rename","preserve":"Preserve","defer":"Review"}.get(record.get("action"),"Review");reason="; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:])
+        tree.insert("", "end", values=(status,record.get("source_filename",""),record.get("proposed_filename") or "",reason))
     choice=[False]; updates={}; buttons=ttk.Frame(window);buttons.pack(fill="x",padx=12,pady=10)
     def close(value=False):choice[0]=value;window.destroy()
     def set_date():
@@ -59,9 +81,9 @@ def _show_preview(root, records, allow_apply, manual_dates=None):
                 error.config(text=str(exc)); return
             updates[record["source_path"]]=value.get().strip(); dialog.destroy(); close(False)
         ttk.Button(dialog,text="Apply date to preview",command=accept).pack(anchor="e",padx=12,pady=(2,12)); entry.focus_set(); dialog.bind("<Return>",lambda _event:accept()); window.wait_window(dialog)
-    ttk.Button(buttons,text="Set capture date",command=set_date).pack(side="left")
-    ttk.Button(buttons,text="Cancel",command=lambda:close(False)).pack(side="right")
-    if allow_apply:ttk.Button(buttons,text="Apply reviewed renames",command=lambda:close(True)).pack(side="right",padx=(0,8))
+    if not results_mode: ttk.Button(buttons,text="Set capture date",command=set_date).pack(side="left")
+    ttk.Button(buttons,text="Close" if results_mode else "Cancel",command=lambda:close(False)).pack(side="right")
+    if allow_apply and not results_mode:ttk.Button(buttons,text="Apply reviewed renames",command=lambda:close(True)).pack(side="right",padx=(0,8))
     window.protocol("WM_DELETE_WINDOW",lambda:close(False));window.lift();window.focus_force();root.wait_window(window);return choice[0],updates
 
 def _run_gui(config_path):
@@ -90,7 +112,7 @@ def _run_gui(config_path):
             continue
         if not apply:return
         completed=execute_standalone(folder,config_path,confirm=True,isolated_scope=True,expected=proposed,selected_paths=selected,manual_dates=manual_dates)
-        _show_preview(root,completed,False,manual_dates); return
+        _show_preview(root,completed,False,manual_dates,results_mode=True); return
 
 def main():
     parser=argparse.ArgumentParser(description="Preview or safely rename selected archive photos with PhotoArchiveCore.")
