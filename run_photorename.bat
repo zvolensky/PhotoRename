@@ -79,7 +79,7 @@ echo Launching: "%PY%" "%SCRIPT_PATH%" %ARGS%
 
 REM When no args are provided (likely launched via double-click), add the --console flag
 REM so the Python module will wait for a keypress before it exits and the window remains visible.
-if "%ARGS%"=="" (
+if not defined ARGS (
     set "ARGS=--console"
 )
 
