@@ -89,17 +89,42 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
     if error:return [{"validation_results":[error,"transfer_planning_blocked"]}]
     if not source.is_dir() or not root.is_dir() or not archive_id:return [{"validation_results":["source folder, archive root, and archive_id are required","transfer_planning_blocked"]}]
     filenames,operation_log,sequence=core; import photoarchive_core.hashes as hashes; import photoarchive_core.provenance as provenance
-    state={}; reservations=[]; seen_hashes={}; results=[]
+    state={}; reservations=[]; seen_hashes={}; results=[]; candidates=[]
     files=sorted((p for p in source.rglob("*") if p.is_file()),key=lambda p:str(p.relative_to(source)).casefold())
     for path in files:
         relative=str(path.relative_to(source)); record={"transaction_id":transaction_id,"correlation_id":str(uuid.uuid4()),"source_filename":path.name,"source_relative_path":relative,"source_path":str(path),"destination_year":None,"destination_folder":None,"destination_path":None,"proposed_filename":None,"duplicate_content":None,"collision_warnings":[],"capture_evidence":None,"transfer_hash_sha256":None,"transfer_size_bytes":None,"postprocessing_hash_sha256":None,"postprocessing_hash_status":"unavailable_until_future_face_tagging","validation_results":["plan_only_no_copy_no_source_cleanup_no_rename"]}
         if any(part.casefold()=="quick share" for part in path.relative_to(source).parts):record["validation_results"].append("quick_share_excluded");results.append(record);continue
         if path.suffix.casefold() in VIDEO_EXTENSIONS:record["validation_results"].append("video_handling_remains_existing_transfer_workflow");results.append(record);continue
         if path.suffix.casefold() not in IMAGE_EXTENSIONS:record["validation_results"].append("unsupported_media_for_image_planning");results.append(record);continue
-        digest,size=hashes.sha256_file(path);record["transfer_hash_sha256"]=digest;record["transfer_size_bytes"]=size
-        if digest in seen_hashes:record["duplicate_content"]={"incoming_source":seen_hashes[digest],"kind":"sha256_exact_incoming_batch"};record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
-        seen_hashes[digest]=relative; evidence=extract_capture_evidence(path,filenames);record["capture_evidence"]=evidence; historical=_historical(evidence,provenance)
+        digest,size=hashes.sha256_file(path);record["transfer_hash_sha256"]=digest;record["transfer_size_bytes"]=size; evidence=extract_capture_evidence(path,filenames);record["capture_evidence"]=evidence; historical=_historical(evidence,provenance)
         if historical is None:record["validation_results"].append("uncertain_date_requires_review");results.append(record);continue
+        candidates.append((historical, relative.casefold(), record))
+
+    # Sequence reservations are intentionally allocated by supported capture time, not source path.
+    # Path order remains the deterministic tie-breaker when evidence has no capture time or ties.
+    def capture_time_key(record):
+        evidence=record.get("capture_evidence") or {}
+        raw=(evidence.get("capture_metadata") or {}).get("raw")
+        if raw:
+            try:
+                value=dt.datetime.strptime(raw,"%Y:%m:%d %H:%M:%S").time();return (value.hour,value.minute,value.second)
+            except ValueError:
+                pass
+        captured=(evidence.get("recognized_filename") or {}).get("capture_time")
+        if captured:
+            try:
+                value=dt.time.fromisoformat(captured);return (value.hour,value.minute,value.second)
+            except ValueError:
+                pass
+        return (0,0,0)
+    def chronology_key(item):
+        historical, relative, _ = item
+        return (historical.year, historical.month, historical.day or 0, *capture_time_key(item[2]), relative)
+    for historical, _, record in sorted(candidates, key=chronology_key):
+        digest=record["transfer_hash_sha256"]; relative=record["source_relative_path"]
+        if digest in seen_hashes:
+            record["duplicate_content"]={"incoming_source":seen_hashes[digest],"kind":"sha256_exact_incoming_batch"};record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
+        seen_hashes[digest]=relative
         record["destination_year"]=historical.year
         if historical.year not in state:state[historical.year]=_year_inventory(root,historical.year,archive_id,sequence,hashes)
         inventory,known,status,folder=state[historical.year];record["destination_folder"]=str(folder)

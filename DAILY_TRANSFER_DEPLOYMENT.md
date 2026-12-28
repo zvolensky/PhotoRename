@@ -1,4 +1,4 @@
-# Daily media transfer replacement — prepared, not deployed
+# Daily media transfer replacement — deployed for unattended use
 
 `Copy daily pictures and videos - PhotoArchiveCore.bat` is the replacement launcher. Install a copy
 as `C:\Users\Thomas Zvolensky\Documents\Batch files\Copy daily pictures and videos - PhotoArchiveCore.bat`;
@@ -21,7 +21,8 @@ Run:
 ```
 
 The runner recursively excludes `Quick Share`, uses capture evidence to select image year folders,
-preserves original-name video handling, assigns Core monthly sequences for photos, locks image
+preserves original-name video handling, assigns Core monthly sequences for photos in capture date/time
+order within a run (with deterministic path ties), locks image
 allocation, verifies size/SHA-256, and emits append-only proposal, copy, tagging-integrity, and
 notification records. The verified transfer hash remains separate from the post-tag hash.
 
@@ -43,8 +44,19 @@ supervised allow-list. On every scheduled run it plans from current inventory, l
 revalidates each source and destination, transfers only unambiguous records, writes a verified backup
 and durable backup-evidence event, rehashes the source after backup, and only then removes that source.
 Duplicates, ambiguous dates, collisions, unreadable paths, and Quick Share entries are deferred with
-their sources retained. Existing archive filenames are never resequenced or overwritten. Videos retain
-their original filenames and use the configured video root.
+their sources retained. Existing archive filenames are never resequenced or overwritten; late arrivals
+append after existing recognized/reserved monthly sequences. Videos retain their original filenames and
+use the configured video root. Successful image and video transfers each retain a verified backup, then
+rehash the source and delete only that verified original; no deferred, failed, duplicate, or uncertain
+source is deleted.
+
+## Notification summaries
+
+SMTP summaries are concise plain text, not raw JSON. They report local timing, unique file-level
+picture/video and verified-cleanup counts, review/failure reasons, tag status, completed filename
+mappings, and external transaction/plan/log references. Detailed hashes and operation records remain
+only in the external append-only plan and JSONL log. Subject status is `[OK]` only with no review items,
+`[REVIEW REQUIRED]` for deferred items, `[ERRORS]` for failures, and `[NO MEDIA]` when nothing is found.
 
 Retain all verified backups until a separately approved retention policy exists; the backup root grows
 with every cleaned source. The original batch remains byte-for-byte unchanged. Scheduled switchover

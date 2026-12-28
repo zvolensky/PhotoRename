@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from photoarchive_daily_transfer import ProductionExecutionDisabled, _require_unattended_capacity, send_summary
+from photoarchive_daily_transfer import ProductionExecutionDisabled, _require_unattended_capacity, render_operational_summary, send_summary
 from photoarchive_transfer_config import load_daily_config, plan_daily_transfer_config, run_daily_transfer_config
 from photoarchive_transfer_execute import MARKER
 
@@ -47,7 +47,7 @@ class DailyTransferTests(unittest.TestCase):
                     FakeSMTP.instances.clear()
                     with patch("photoarchive_daily_transfer.smtplib.SMTP", FakeSMTP):
                         outcome = send_summary(
-                            {"transaction_id": "test-transaction", "events": [], "notification_test": True},
+                            {"transaction_id": "test-transaction", "events": [{"operation_type":"copy","outcome":"succeeded","correlation_id":"a","source":{"path":"missing"},"destination":{"path":"missing"},"evidence":{"media_kind":"image","verified_backup":None}}], "notification_test": True},
                             {"mode": "smtp", "credentials_path": str(credentials), "from": "sender@example.test", "to": "recipient@example.test"},
                         )
                     smtp = FakeSMTP.instances[0]
@@ -58,6 +58,36 @@ class DailyTransferTests(unittest.TestCase):
                     self.assertEqual(smtp.message["Subject"], "PhotoArchiveCore Daily Media Transfer [OK] [TEST]")
                     self.assertIn("standalone SMTP transport test", smtp.message.get_content())
                     self.assertIn("test-transaction", smtp.message.get_content())
+
+    def test_operational_summary_is_concise_unique_and_status_precedence_is_correct(self):
+        plan=[
+            {"correlation_id":"image","source_relative_path":"phone/IMG_20261215_080000.jpg","proposed_filename":"2026-12-001-15.jpg","transfer_hash_sha256":"x","transfer_size_bytes":1,"validation_results":[]},
+            {"correlation_id":"video","source_relative_path":"phone/VID_20261215_080100.mp4","proposed_filename":"VID_20261215_080100.mp4","transfer_hash_sha256":"x","transfer_size_bytes":1,"validation_results":[]},
+            {"correlation_id":"dup","source_relative_path":"dup.jpg","duplicate_content":{"kind":"sha256_exact"},"validation_results":[]},
+            {"correlation_id":"unknown","source_relative_path":"unknown.jpg","validation_results":["uncertain_date_requires_review"]},
+            {"correlation_id":"collision","source_relative_path":"collision.jpg","collision_warnings":["destination collision"],"validation_results":[]},
+            {"correlation_id":"failed","source_relative_path":"failed.jpg","proposed_filename":"2026-12-002-15.jpg","validation_results":[]},
+        ]
+        def event(correlation,outcome,kind="image",reason=None):
+            return {"operation_type":"copy","outcome":outcome,"correlation_id":correlation,"source":{"path":str(Path("missing")/correlation)},"destination":{"path":str(Path("published")/correlation)},"evidence":{"media_kind":kind,"verified_backup":{"path":"backup"},"reason":reason}}
+        summary={"transaction_id":"transaction","started_at_utc":"2026-12-28T04:00:00+00:00","finished_at_utc":"2026-12-28T04:01:02+00:00","source_deletion":"production_verified_backup_then_cleanup","plan_path":"plan.json","operations_log":"operations.jsonl","events":[event("image","started"),event("image","succeeded"),event("video","succeeded","video"),event("failed","failed",reason="source changed")],"post_tag_observations":[{"evidence":{"face_tagging":"completed"}}]}
+        status,body=render_operational_summary(summary,plan)
+        self.assertEqual(status,"ERRORS")
+        self.assertIn("Pictures copied: 1; videos copied: 1",body)
+        self.assertIn("Verified originals backed up: 2",body)
+        self.assertIn("exact duplicates 1; uncertain dates 1; collisions 1",body)
+        self.assertIn("phone/IMG_20261215_080000.jpg -> image",body)
+        self.assertIn("phone/VID_20261215_080100.mp4 -> video",body)
+        self.assertIn("failed.jpg - source changed",body)
+        self.assertNotIn("\"correlation_id\"",body)
+
+    def test_operational_summary_marks_review_and_no_media_without_raw_json(self):
+        review_status,review=render_operational_summary({"transaction_id":"review","events":[],"post_tag_observations":[]},[{"correlation_id":"u","source_relative_path":"unknown.jpg","validation_results":["uncertain_date_requires_review"]}])
+        empty_status,empty=render_operational_summary({"transaction_id":"empty","events":[],"post_tag_observations":[]},[])
+        self.assertEqual(review_status,"REVIEW REQUIRED")
+        self.assertIn("uncertain dates 1",review)
+        self.assertEqual(empty_status,"NO MEDIA")
+        self.assertIn("Completed files:\n- none",empty)
 
     def _config(self, root: Path, *, delete: bool, notification_path: Path) -> tuple[dict, Path]:
         source=root/"source";archive=root/"archive";videos=root/"videos";external=root/"external"

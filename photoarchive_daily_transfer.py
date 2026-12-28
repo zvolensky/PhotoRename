@@ -223,12 +223,118 @@ def run_face_tagging(events: list[dict[str, Any]], transaction_id: str, tagging:
     return observations
 
 
-def send_summary(summary: dict[str, Any], notification: dict[str, Any]) -> dict[str, Any]:
-    """Pilot uses a simulated transport; SMTP implementation remains configuration-driven."""
+def _terminal_copy_events(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """One terminal copy result per correlation; intermediate started events never affect counts."""
+    terminal: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event.get("operation_type") != "copy" or event.get("outcome") not in {"succeeded", "failed", "blocked"}:
+            continue
+        correlation = event.get("correlation_id")
+        if correlation:
+            terminal[correlation] = event
+    return terminal
+
+
+def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> tuple[str, str]:
+    if record.get("duplicate_content"):
+        return "exact duplicate", record["duplicate_content"].get("kind", "duplicate")
+    if record.get("collision_warnings"):
+        return "collision", "; ".join(record["collision_warnings"])
+    validation = record.get("validation_results", [])
+    if "uncertain_date_requires_review" in validation:
+        return "uncertain date", "no supported capture date"
+    if "quick_share_excluded" in validation:
+        return "other", "Quick Share excluded"
+    if terminal and terminal.get("outcome") == "failed":
+        return "other failure", str(terminal.get("evidence", {}).get("reason") or "copy failed")
+    if not record.get("proposed_filename"):
+        return "other", "no safe publication proposal"
+    return "other", "requires review"
+
+
+def _display_time(value: str | None) -> str:
+    if not value:
+        return "unavailable"
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %I:%M:%S %p %Z")
+    except ValueError:
+        return value
+
+
+def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any]] | None = None) -> tuple[str, str]:
+    """Create a concise, non-sensitive mail body from unique file-level outcomes."""
+    plan = plan or []
+    terminals = _terminal_copy_events(summary.get("events", []))
+    by_correlation = {record.get("correlation_id"): record for record in plan if record.get("correlation_id")}
+    succeeded = [event for event in terminals.values() if event.get("outcome") == "succeeded"]
+    failed = [event for event in terminals.values() if event.get("outcome") == "failed"]
+    reviewed = [record for record in plan if record.get("correlation_id") not in {event.get("correlation_id") for event in succeeded}]
+    pictures = [event for event in succeeded if event.get("evidence", {}).get("media_kind") != "video"]
+    videos = [event for event in succeeded if event.get("evidence", {}).get("media_kind") == "video"]
+    cleanup_authorized = summary.get("source_deletion") in {"production_verified_backup_then_cleanup", "simulated_verified_disposable_only"}
+    cleanup_deleted = [event for event in succeeded if cleanup_authorized and event.get("evidence", {}).get("verified_backup") and not Path(event["source"]["path"]).exists()]
+    cleanup_failures = [event for event in failed if cleanup_authorized and event.get("evidence", {}).get("verified_backup")]
+    categories = {"exact duplicate": 0, "uncertain date": 0, "collision": 0, "other": 0, "other failure": 0}
+    exceptions: list[str] = []
+    for record in reviewed:
+        terminal = terminals.get(record.get("correlation_id"))
+        if terminal and terminal.get("outcome") == "succeeded":
+            continue
+        category, reason = _record_reason(record, terminal)
+        categories[category] += 1
+        exceptions.append(f"{record.get('source_relative_path', record.get('source_filename', 'unknown'))} - {reason}")
+    tag_failed = [item for item in summary.get("post_tag_observations", []) if item.get("evidence", {}).get("face_tagging") != "completed"]
+    tag_completed = len(summary.get("post_tag_observations", [])) - len(tag_failed)
+    failures = bool(failed or tag_failed)
+    review_required = bool(exceptions)
+    if not plan and not succeeded and not failed:
+        status = "NO MEDIA"
+    elif failures:
+        status = "ERRORS"
+    elif review_required:
+        status = "REVIEW REQUIRED"
+    else:
+        status = "OK"
+    started, finished = summary.get("started_at_utc"), summary.get("finished_at_utc")
+    elapsed = "unavailable"
+    try:
+        elapsed = str(datetime.fromisoformat(finished) - datetime.fromisoformat(started))
+    except (TypeError, ValueError):
+        pass
+    lines = [
+        f"PhotoArchiveCore Daily Media Transfer [{status}]",
+        f"Started: {_display_time(started)}",
+        f"Completed: {_display_time(finished)} (elapsed {elapsed})",
+        f"Discovered: {len(plan)}; eligible: {len(succeeded) + len(failed)}",
+        f"Pictures copied: {len(pictures)}; videos copied: {len(videos)}",
+        f"Verified originals backed up: {len([event for event in succeeded if event.get('evidence', {}).get('verified_backup')])}",
+        f"Verified source deletions: {len(cleanup_deleted)}; cleanup failures: {len(cleanup_failures)}",
+        f"Deferred/review: {len(exceptions)} (exact duplicates {categories['exact duplicate']}; uncertain dates {categories['uncertain date']}; collisions {categories['collision']}; other {categories['other'] + categories['other failure']})",
+        f"Face tagging: completed {tag_completed}; failed {len(tag_failed)}",
+        "",
+        "Completed files:",
+    ]
+    for event in sorted(succeeded, key=lambda item: (item.get("source", {}).get("path", "").casefold(), item.get("correlation_id", ""))):
+        record = by_correlation.get(event.get("correlation_id"), {})
+        source = record.get("source_relative_path", Path(event["source"]["path"]).name)
+        published = Path(event["destination"]["path"]).name
+        lines.append(f"- {source} -> {published}")
+    if not succeeded:
+        lines.append("- none")
+    if exceptions:
+        lines.extend(["", "Exceptions:"])
+        lines.extend(f"- {item}" for item in exceptions)
+    lines.extend(["", f"Transaction: {summary.get('transaction_id', 'unavailable')}", f"Plan: {summary.get('plan_path', 'unavailable')}", f"Operations log: {summary.get('operations_log', 'unavailable')}"])
+    return status, "\n".join(lines)
+
+
+def send_summary(summary: dict[str, Any], notification: dict[str, Any], plan: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Send a concise operational summary; detailed JSON remains in external audit records."""
+    status, body = render_operational_summary(summary, plan)
     mode = notification.get("mode", "simulated")
     if mode == "simulated":
         target = Path(notification["output_path"]); target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8")
+        target.write_text(body, encoding="utf-8")
         return {"mode": mode, "outcome": "simulated_sent", "path": str(target)}
     if mode != "smtp":
         return {"mode": mode, "outcome": "disabled"}
@@ -245,15 +351,13 @@ def send_summary(summary: dict[str, Any], notification: dict[str, Any]) -> dict[
     port = int(settings["OPTIMUM_SMTP_PORT"])
     if not 1 <= port <= 65535:
         raise ValueError("SMTP port is invalid")
-    failures = any(event.get("outcome") == "failed" for event in summary.get("events", []))
-    status = "ERRORS" if failures else "OK"
     is_test = bool(summary.get("notification_test"))
     message = EmailMessage()
     message["From"] = notification["from"]
     message["To"] = notification["to"]
     message["Subject"] = f"PhotoArchiveCore Daily Media Transfer [{status}]" + (" [TEST]" if is_test else "")
     preamble = "This is a standalone SMTP transport test only; no media workflow was run.\n\n" if is_test else ""
-    message.set_content(preamble + "PhotoArchiveCore daily media transfer summary:\n\n" + json.dumps(summary, indent=2, sort_keys=True))
+    message.set_content(preamble + body)
     with smtplib.SMTP(settings["OPTIMUM_SMTP_HOST"], port, timeout=30) as smtp:
         smtp.starttls(); smtp.login(settings["OPTIMUM_USERNAME"], settings["OPTIMUM_PASSWORD"])
         smtp.send_message(message)
@@ -279,6 +383,7 @@ def _notification_event(transaction_id: str, outcome: str, notification: dict[st
 def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
     """Execute a pilot or separately authorized, bounded production transfer."""
     authorization = config["authorization"]
+    started_at = datetime.now(timezone.utc)
     if authorization["mode"] in {"production", "unattended_production"} and authorization.get("execution_enabled") is not True:
         raise ProductionExecutionDisabled("production execution is disabled pending separate authorization")
     transaction_id, plan_path, plan = prepare_daily_plan(config)
@@ -299,11 +404,11 @@ def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
                                    destination_roots=[archive_root, video_root], allow_videos=True,
                                    execution_mode="production" if production_mode else authorization["mode"], backup_root=config.get("backup_root"),source_roots=[source_root])
     observations = run_face_tagging(events, transaction_id, config["tagging"], config["operations_log"])
-    summary = {"transaction_id": transaction_id, "mode": authorization["mode"], "plan_path": str(plan_path),
+    summary = {"transaction_id": transaction_id, "mode": authorization["mode"], "plan_path": str(plan_path), "operations_log": config["operations_log"], "started_at_utc": started_at.isoformat(), "finished_at_utc": datetime.now(timezone.utc).isoformat(),
                "events": events, "post_tag_observations": observations,
                "source_deletion": "production_verified_backup_then_cleanup" if production_mode else ("simulated_verified_disposable_only" if simulate_deletion else "retained")}
     try:
-        summary["notification"] = send_summary(summary, config["notification"])
+        summary["notification"] = send_summary(summary, config["notification"], plan)
     except Exception as exc:
         summary["notification"] = {"mode": config["notification"].get("mode"), "outcome": "failed", "reason": str(exc)}
     summary["notification_event"] = _notification_event(transaction_id, summary["notification"]["outcome"], summary["notification"])
