@@ -2,16 +2,43 @@
 from __future__ import annotations
 import argparse, json, logging, sys
 import tkinter as tk
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 from photoarchive_shadow import format_comparisons, shadow_compare
 from photoarchive_standalone import execute_standalone
 from photoarchive_transfer_config import plan_daily_transfer_config, run_daily_transfer_config, run_pilot_config
 from photoarchive_transfer_execute import execute_transfer_plan
 from photoarchive_transfer_plan import plan_transfer, write_transfer_plan
 
+DEFAULT_ARCHIVE_CONFIG="C:\\Users\\Thomas Zvolensky\\Documents\\MediaTransferConfig\\photoarchive-production-supervised.json"
+
 def rename_files_in_folder(folder_path, archive_config=None, dry_run=True, confirm=False, isolated_scope=False):
     """Core-based non-recursive standalone preview; ctime is never capture evidence."""
     return execute_standalone(folder_path, archive_config, confirm=bool(confirm and not dry_run), isolated_scope=isolated_scope)
+
+def _preview_text(records):
+    proposed=[record for record in records if record.get("action")=="rename"]
+    preserved=[record for record in records if record.get("action")=="preserve"]
+    deferred=[record for record in records if record.get("action")=="defer"]
+    lines=[f"Proposed in-place renames: {len(proposed)}",f"Canonical names preserved: {len(preserved)}",f"Skipped/deferred: {len(deferred)}",""]
+    lines.extend(f"{record['source_filename']} -> {record['proposed_filename']}" for record in proposed)
+    if deferred:
+        lines.extend(["","Skipped/deferred:"])
+        lines.extend(f"{record.get('source_filename','unknown')}: {record.get('validation_results',[])[-1]}" for record in deferred)
+    return "\n".join(lines)
+
+def _run_gui(config_path):
+    root=tk.Tk();root.withdraw();folder=filedialog.askdirectory(title="Select Folder to Preview")
+    if not folder:return
+    records=rename_files_in_folder(folder,config_path,dry_run=True)
+    proposed={record["source_path"]:record["destination_path"] for record in records if record.get("action")=="rename"}
+    preview=_preview_text(records)
+    if not proposed:
+        messagebox.showinfo("PhotoRename preview",preview);return
+    messagebox.showinfo("PhotoRename preview",preview+"\n\nOnly the configured annual archive folder is eligible for in-place rename.")
+    if not messagebox.askyesno("Confirm archive rename","Apply exactly these in-place archive renames? The archive will be revalidated under its lock."):
+        return
+    completed=execute_standalone(folder,config_path,confirm=True,isolated_scope=True,expected=proposed)
+    messagebox.showinfo("PhotoRename result",_preview_text(completed))
 
 def main():
     parser=argparse.ArgumentParser(description="Preview or safely rename selected archive photos with PhotoArchiveCore.")
@@ -38,8 +65,7 @@ def main():
         return
     folder=args.folder
     if not folder:
-        root=tk.Tk();root.withdraw();folder=filedialog.askdirectory(title="Select Folder to Preview")
-        if folder and not args.archive_config:args.archive_config=filedialog.askopenfilename(title="Select explicit archive configuration",filetypes=[("JSON","*.json")])
+        _run_gui(args.archive_config or DEFAULT_ARCHIVE_CONFIG);return
     if folder and args.shadow_core:logging.info(format_comparisons(shadow_compare(folder,args.shadow_archive_inventory,args.shadow_events_dir)));return
     if folder:
         if args.confirm and not args.isolated_archive_scope:parser.error("physical standalone rename requires --confirm and --isolated-archive-scope")

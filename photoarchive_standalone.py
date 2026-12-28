@@ -126,7 +126,7 @@ def _event(record: dict[str, Any], transaction_id: str, outcome: str, parent: st
     event.validate(); return {"schema_version": event.schema_version, "event_id": event.event_id, "transaction_id": transaction_id, "correlation_id": record["source_relative_path"], "recorded_at_utc": event.recorded_at_utc.isoformat(), "application": event.application, "operation_type": "rename", "outcome": outcome, "source": {"path": source.observed_path, "sha256": source.sha256, "size": source.size}, "destination": {"path": destination.observed_path, "sha256": destination.sha256, "size": destination.size}, "evidence": dict(event.evidence), "parent_event_id": parent}
 
 
-def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool = False, isolated_scope: bool = False) -> list[dict[str, Any]]:
+def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool = False, isolated_scope: bool = False, expected: dict[str, str] | None = None) -> list[dict[str, Any]]:
     records = plan_standalone(folder_path, archive_config_path)
     if not confirm or not isolated_scope:
         return records
@@ -136,6 +136,10 @@ def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool
     try:
         with _lock(root):
             records = plan_standalone(folder_path, archive_config_path); tx = str(uuid.uuid4())
+            current = {record["source_path"]: record["destination_path"] for record in records if record.get("action") == "rename"}
+            if expected is not None and current != expected:
+                for record in records: record.setdefault("validation_results", []).append("preview_changed_requires_new_confirmation")
+                return records
             for record in records:
                 if record.get("action") != "rename": continue
                 planned = _event(record, tx, "planned"); _append(config["operations_log"], planned); started = _event(record, tx, "started", planned["event_id"]); _append(config["operations_log"], started)

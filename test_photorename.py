@@ -2,7 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+import PhotoRename
 from PhotoRename import rename_files_in_folder
+from unittest.mock import patch
 
 class TestPhotoRename(unittest.TestCase):
     def _config(self,root,archive):
@@ -20,4 +22,16 @@ class TestPhotoRename(unittest.TestCase):
             root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,logs=self._config(root,archive);canonical=year/"2026-12-004-01.jpg";canonical.write_bytes(b"old");early=year/"IMG_20261215_080000.jpg";early.write_bytes(b"early")
             preview=rename_files_in_folder(year,config,dry_run=True);self.assertTrue(early.exists());self.assertEqual(next(x for x in preview if x["source_filename"]==early.name)["proposed_filename"],"2026-12-005-15.jpg")
             rename_files_in_folder(year,config,dry_run=False,confirm=True,isolated_scope=True);self.assertFalse(early.exists());self.assertTrue((year/"2026-12-005-15.jpg").exists());self.assertTrue(canonical.exists());log=[json.loads(line) for line in (logs/"operations.jsonl").read_text().splitlines()];self.assertIn("planned",[event["outcome"] for event in log]);self.assertIn("started",[event["outcome"] for event in log]);self.assertIn("succeeded",[event["outcome"] for event in log])
+    def test_gui_uses_one_folder_picker_auto_config_and_requires_confirmation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,_=self._config(root,archive);item=year/"IMG_20261215_080000.jpg";item.write_bytes(b"image")
+            with patch("PhotoRename.tk.Tk"),patch("PhotoRename.filedialog.askdirectory",return_value=str(year)) as picker,patch("PhotoRename.messagebox.showinfo") as info,patch("PhotoRename.messagebox.askyesno",return_value=False):
+                PhotoRename._run_gui(str(config))
+            self.assertEqual(picker.call_count,1);self.assertTrue(item.exists());self.assertTrue(info.called)
+    def test_gui_approval_and_stale_preview_are_guarded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,_=self._config(root,archive);item=year/"IMG_20261215_080000.jpg";item.write_bytes(b"image")
+            with patch("PhotoRename.tk.Tk"),patch("PhotoRename.filedialog.askdirectory",return_value=str(year)),patch("PhotoRename.messagebox.showinfo"),patch("PhotoRename.messagebox.askyesno",return_value=True):
+                PhotoRename._run_gui(str(config))
+            self.assertFalse(item.exists());self.assertTrue((year/"2026-12-001-15.jpg").exists())
 if __name__=="__main__":unittest.main()

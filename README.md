@@ -4,7 +4,7 @@ PhotoRename uses PhotoArchiveCore v0.1.2 for standalone photo-name previews and 
 
 ## Standalone photo naming
 
-Select a folder and an explicit archive configuration containing `archive_uuid`, `archive_root`, and an external `operations_log`. The default is a non-recursive preview; positional use is also preview-only unless both physical-change flags are supplied.
+Launch PhotoRename normally and select one folder. The GUI automatically resolves the validated local archive context from `Documents\MediaTransferConfig\photoarchive-production-supervised.json`; it does not ask for a second configuration file. It shows readable proposals and deferred reasons, then requests confirmation only when guarded in-place archive renames are available. Positional use remains preview-only unless both physical-change flags are supplied; `--archive-config` remains an optional CLI override.
 
 ```powershell
 C:\Python314\python.exe PhotoRename.py "D:\staging" --archive-config "C:\external\archive.json" --dry-run
@@ -13,6 +13,8 @@ C:\Python314\python.exe PhotoRename.py "D:\staging" --archive-config "C:\externa
 Names use supported `DateTimeOriginal` evidence first, then recognized camera names such as `IMG_YYYYMMDD_HHMMSS`. Unknown or conflicting dates, duplicates, collisions, unavailable inventory, non-images, and videos are retained unchanged for review. Canonical archive names are preserved. There is no gap reuse, resequencing, overwrite, or retrospective bulk rename.
 
 Physical in-place rename is intentionally narrower: the selected folder must be exactly the configured annual archive folder and the user must explicitly supply both flags. The action is re-planned under the same archive lock used by the daily transfer, rehashed, published without overwrite, and logged to the external Core-compatible operation log.
+
+The GUI uses the same isolated-annual-folder rule automatically and rejects a stale preview after revalidation. The lock is shared with the daily transfer implementation; other applications do not yet participate in a common locking contract.
 
 ```powershell
 C:\Python314\python.exe PhotoRename.py "C:\Archive\2026" --archive-config "C:\external\archive.json" --isolated-archive-scope --confirm
