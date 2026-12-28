@@ -1,0 +1,154 @@
+"""Safe, non-recursive Core-based planning and guarded in-place archive renames."""
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from photoarchive_shadow import _core
+from photoarchive_transfer_execute import _append, _has_reparse_ancestor, _lock
+from photoarchive_transfer_plan import IMAGE_EXTENSIONS, _historical, extract_capture_evidence
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def load_archive_config(path: str | None) -> tuple[dict[str, Any] | None, str | None]:
+    if not path:
+        return None, "explicit archive configuration is required"
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+        root = Path(value["archive_root"])
+        log = Path(value["operations_log"])
+        if not isinstance(value.get("archive_uuid"), str) or not value["archive_uuid"].strip():
+            raise ValueError("archive_uuid is required")
+        if not root.is_dir() or _has_reparse_ancestor(root):
+            raise ValueError("archive root is unavailable or contains a reparse point")
+        if not log.parent.is_dir() or _has_reparse_ancestor(log.parent) or _inside(log, root):
+            raise ValueError("external durable operations log is required")
+        return value, None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"archive configuration is invalid: {exc}"
+
+
+def _time_key(record: dict[str, Any]) -> tuple[int, int, int]:
+    evidence = record.get("capture_evidence") or {}
+    raw = (evidence.get("capture_metadata") or {}).get("raw")
+    if raw:
+        try:
+            value = datetime.strptime(raw, "%Y:%m:%d %H:%M:%S").time(); return value.hour, value.minute, value.second
+        except ValueError:
+            pass
+    value = (evidence.get("recognized_filename") or {}).get("capture_time")
+    try:
+        value = datetime.fromisoformat(f"2000-01-01T{value}").time(); return value.hour, value.minute, value.second
+    except (TypeError, ValueError):
+        return 0, 0, 0
+
+
+def _inventory(root: Path, year: int, excluded: set[Path], archive_id: str, sequence: Any, hashes: Any) -> tuple[list[Any], dict[str, str], set[str]]:
+    folder = root / str(year)
+    if not folder.is_dir():
+        raise ValueError("authoritative annual inventory is unavailable")
+    parser = __import__("photoarchive_core.filenames", fromlist=["FilenameParser"]).FilenameParser()
+    inventory, digests, names = [], {}, set()
+    for item in sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: str(p.relative_to(folder)).casefold()):
+        names.add(item.name.casefold())
+        parsed = parser.parse(item.name)
+        if parsed.historical_year == year:
+            bucket = sequence.SequenceBucket(archive_id, year, parsed.display_month)
+            inventory.append(sequence.SequenceInventoryItem(bucket, item.name, parsed.is_finalized_name))
+        if item.resolve() not in excluded:
+            digest, _ = hashes.sha256_file(item); digests[digest] = str(item.relative_to(folder))
+    return inventory, digests, names
+
+
+def plan_standalone(folder_path: str, archive_config_path: str | None) -> list[dict[str, Any]]:
+    folder = Path(folder_path).resolve(); config, error = load_archive_config(archive_config_path)
+    if not folder.is_dir():
+        return [{"source_path": str(folder), "validation_results": ["selected folder is unavailable"]}]
+    core, core_error = _core(); results: list[dict[str, Any]] = []
+    files = sorted((p for p in folder.iterdir() if p.is_file()), key=lambda p: p.name.casefold())
+    if error or core_error:
+        return [{"source_path": str(p), "source_filename": p.name, "validation_results": [error or core_error, "no_physical_rename"]} for p in files]
+    filenames, _, sequence = core; from photoarchive_core import hashes, provenance
+    root = Path(config["archive_root"]).resolve(); excluded = {p.resolve() for p in files}; state: dict[int, tuple[list[Any], dict[str, str], set[str]]] = {}; reservations = []; seen: dict[str, str] = {}; candidates = []
+    for path in files:
+        record = {"source_path": str(path), "source_filename": path.name, "source_relative_path": path.name, "destination_path": None, "proposed_filename": None, "capture_evidence": None, "transfer_hash_sha256": None, "transfer_size_bytes": None, "validation_results": ["standalone_preview_only"], "collision_warnings": [], "action": "defer"}
+        if path.suffix.casefold() not in IMAGE_EXTENSIONS:
+            record["validation_results"].append("non_image_or_video_unchanged"); results.append(record); continue
+        digest, size = hashes.sha256_file(path); record["transfer_hash_sha256"], record["transfer_size_bytes"] = digest, size
+        evidence = extract_capture_evidence(path, filenames); record["capture_evidence"] = evidence
+        historical = _historical(evidence, provenance)
+        if historical is None or evidence.get("conflicts"):
+            record["validation_results"].append("unsupported_or_conflicting_capture_date_requires_review"); results.append(record); continue
+        candidates.append((historical, _time_key(record), path.name.casefold(), record))
+    parser = filenames.FilenameParser()
+    for historical, _, _, record in sorted(candidates, key=lambda item: (item[0].year, item[0].month, item[0].day or 0, *item[1], item[2])):
+        source = Path(record["source_path"]); digest = record["transfer_hash_sha256"]
+        if digest in seen:
+            record["validation_results"].append("exact_duplicate_in_selected_folder_requires_review"); results.append(record); continue
+        seen[digest] = record["source_filename"]
+        if source.parent.resolve() != (root / str(historical.year)).resolve():
+            record["validation_results"].append("outside_configured_isolated_annual_archive_scope"); results.append(record); continue
+        try:
+            if historical.year not in state:
+                state[historical.year] = _inventory(root, historical.year, excluded, config["archive_uuid"], sequence, hashes)
+            inventory, known, names = state[historical.year]
+            if digest in known:
+                record["validation_results"].append("exact_duplicate_in_archive_requires_review"); results.append(record); continue
+            parsed = parser.parse(source.name)
+            if parsed.is_finalized_name and parsed.historical_year == historical.year and parsed.display_month == historical.month:
+                record["proposed_filename"] = source.name; record["destination_path"] = str(source); record["action"] = "preserve"; record["validation_results"].append("canonical_filename_preserved"); results.append(record); continue
+            bucket = sequence.SequenceBucket(config["archive_uuid"], historical.year, historical.month)
+            proposal = sequence.propose_canonical_sequence(bucket, inventory, reservations, historical, source.suffix, parsed.filename_description)
+            if proposal.proposed_filename.casefold() in names:
+                raise sequence.CollisionError("case-insensitive destination collision")
+            record["proposed_filename"] = proposal.proposed_filename; record["destination_path"] = str(source.with_name(proposal.proposed_filename)); record["action"] = "rename"; record["sequence_allocation_evidence"] = {"archive_uuid": config["archive_uuid"], "year": historical.year, "month": historical.month, "sequence": proposal.sequence}; reservations.append(sequence.SequenceReservation(bucket, proposal.sequence, proposal.proposed_filename)); names.add(proposal.proposed_filename.casefold()); results.append(record)
+        except (ValueError, sequence.CollisionError, sequence.SequenceExhaustedError) as exc:
+            record["collision_warnings"].append(str(exc)); record["validation_results"].append("allocation_requires_review"); results.append(record)
+    return results
+
+
+def _event(record: dict[str, Any], transaction_id: str, outcome: str, parent: str | None = None, reason: str | None = None) -> dict[str, Any]:
+    _, operations, _ = _core()[0]
+    source = operations.FileEvidence(record["source_path"], record["source_relative_path"], record.get("transfer_hash_sha256"), record.get("transfer_size_bytes"))
+    destination = operations.FileEvidence(record.get("destination_path"), record.get("proposed_filename"), record.get("transfer_hash_sha256") if outcome == "succeeded" else None, record.get("transfer_size_bytes") if outcome == "succeeded" else None, "not renamed" if outcome != "succeeded" else None)
+    event = operations.OperationEvent(str(uuid.uuid4()), transaction_id, datetime.now(timezone.utc), "PhotoRename/standalone", operations.OperationType.RENAME, operations.Outcome(outcome), source=source, destination=destination, parent_event_id=parent, evidence={"capture_evidence": record.get("capture_evidence"), "sequence_allocation_evidence": record.get("sequence_allocation_evidence"), "reason": reason, "reversal_reference": record.get("source_path")})
+    event.validate(); return {"schema_version": event.schema_version, "event_id": event.event_id, "transaction_id": transaction_id, "correlation_id": record["source_relative_path"], "recorded_at_utc": event.recorded_at_utc.isoformat(), "application": event.application, "operation_type": "rename", "outcome": outcome, "source": {"path": source.observed_path, "sha256": source.sha256, "size": source.size}, "destination": {"path": destination.observed_path, "sha256": destination.sha256, "size": destination.size}, "evidence": dict(event.evidence), "parent_event_id": parent}
+
+
+def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool = False, isolated_scope: bool = False) -> list[dict[str, Any]]:
+    records = plan_standalone(folder_path, archive_config_path)
+    if not confirm or not isolated_scope:
+        return records
+    config, error = load_archive_config(archive_config_path)
+    if error: raise ValueError(error)
+    root = Path(config["archive_root"])
+    try:
+        with _lock(root):
+            records = plan_standalone(folder_path, archive_config_path); tx = str(uuid.uuid4())
+            for record in records:
+                if record.get("action") != "rename": continue
+                planned = _event(record, tx, "planned"); _append(config["operations_log"], planned); started = _event(record, tx, "started", planned["event_id"]); _append(config["operations_log"], started)
+                source, destination = Path(record["source_path"]), Path(record["destination_path"])
+                try:
+                    from photoarchive_core.hashes import sha256_file
+                    if sha256_file(source) != (record["transfer_hash_sha256"], record["transfer_size_bytes"]): raise RuntimeError("source changed after preview")
+                    if destination.exists(): raise FileExistsError("destination collision during revalidation")
+                    os.link(source, destination)
+                    if sha256_file(destination) != (record["transfer_hash_sha256"], record["transfer_size_bytes"]): raise RuntimeError("rename publication verification failed")
+                    source.unlink(); _append(config["operations_log"], _event(record, tx, "succeeded", started["event_id"])); record["action"] = "renamed"
+                except Exception as exc:
+                    _append(config["operations_log"], _event(record, tx, "failed", started["event_id"], str(exc))); record["validation_results"].append(f"rename_failed: {exc}")
+    except FileExistsError:
+        for record in records: record.setdefault("validation_results", []).append("archive_lock_held_requires_review")
+    return records

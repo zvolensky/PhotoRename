@@ -1,80 +1,23 @@
-import datetime
-import os
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
-
 from PhotoRename import rename_files_in_folder
 
-
 class TestPhotoRename(unittest.TestCase):
-    def _write_file(self, file_path, content="test"):
-        file_path.write_text(content, encoding="utf-8")
-
-    def test_renames_files_to_timestamped_names(self):
-        fixed_dt = datetime.datetime(2023, 1, 1, 12, 0, 0)
-        fixed_ts = fixed_dt.timestamp()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            self._write_file(tmp / "other.jpg")
-            self._write_file(tmp / "hello.txt")
-
-            with patch("os.path.getctime", return_value=fixed_ts):
-                rename_files_in_folder(tmpdir)
-
-            self.assertTrue((tmp / "20230101_120000.jpg").exists())
-            self.assertTrue((tmp / "20230101_120000.txt").exists())
-            self.assertFalse((tmp / "other.jpg").exists())
-            self.assertFalse((tmp / "hello.txt").exists())
-
-    def test_skips_already_timestamped_files(self):
-        fixed_dt = datetime.datetime(2023, 1, 1, 12, 0, 0)
-        fixed_ts = fixed_dt.timestamp()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            self._write_file(tmp / "20230101_120000.jpg")
-            self._write_file(tmp / "other.jpg")
-
-            with patch("os.path.getctime", return_value=fixed_ts):
-                rename_files_in_folder(tmpdir)
-
-            self.assertTrue((tmp / "20230101_120000.jpg").exists())
-            self.assertTrue((tmp / "20230101_120000_1.jpg").exists())
-            self.assertFalse((tmp / "other.jpg").exists())
-
-    def test_appends_suffix_on_name_collision(self):
-        fixed_dt = datetime.datetime(2023, 1, 1, 12, 0, 0)
-        fixed_ts = fixed_dt.timestamp()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            self._write_file(tmp / "20230101_120000.jpg")
-            self._write_file(tmp / "20230101_120000_1.jpg")
-            self._write_file(tmp / "photo.jpg")
-
-            with patch("os.path.getctime", return_value=fixed_ts):
-                rename_files_in_folder(tmpdir)
-
-            self.assertTrue((tmp / "20230101_120000_2.jpg").exists())
-            self.assertFalse((tmp / "photo.jpg").exists())
-
-    def test_dry_run_does_not_change_files(self):
-        fixed_dt = datetime.datetime(2023, 1, 1, 12, 0, 0)
-        fixed_ts = fixed_dt.timestamp()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            self._write_file(tmp / "other.jpg")
-
-            with patch("os.path.getctime", return_value=fixed_ts):
-                rename_files_in_folder(tmpdir, dry_run=True)
-
-            self.assertTrue((tmp / "other.jpg").exists())
-            self.assertFalse((tmp / "20230101_120000.jpg").exists())
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def _config(self,root,archive):
+        logs=root/"logs";logs.mkdir();path=root/"archive.json";path.write_text(json.dumps({"archive_uuid":"standalone-test","archive_root":str(archive),"operations_log":str(logs/"operations.jsonl")}),encoding="utf-8");return path,logs
+    def test_requires_explicit_context_and_never_uses_ctime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);folder=root/"stage";folder.mkdir();item=folder/"IMG_20261215_080000.jpg";item.write_bytes(b"image")
+            records=rename_files_in_folder(folder);self.assertTrue(item.exists());self.assertIn("explicit archive configuration",records[0]["validation_results"][0])
+    def test_staging_folder_is_preview_deferred_and_non_images_unchanged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);archive=root/"archive";archive.mkdir();(archive/"2026").mkdir();stage=root/"stage";stage.mkdir();image=stage/"IMG_20261215_080000.jpg";video=stage/"clip.mp4";image.write_bytes(b"image");video.write_bytes(b"video");config,_=self._config(root,archive)
+            records=rename_files_in_folder(stage,config,dry_run=False,confirm=True);self.assertTrue(image.exists());self.assertTrue(video.exists());self.assertIn("outside_configured_isolated_annual_archive_scope",next(x for x in records if x["source_filename"]==image.name)["validation_results"]);self.assertIn("non_image_or_video_unchanged",next(x for x in records if x["source_filename"]==video.name)["validation_results"])
+    def test_confirmed_isolated_archive_rename_logs_and_preserves_canonical(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,logs=self._config(root,archive);canonical=year/"2026-12-004-01.jpg";canonical.write_bytes(b"old");early=year/"IMG_20261215_080000.jpg";early.write_bytes(b"early")
+            preview=rename_files_in_folder(year,config,dry_run=True);self.assertTrue(early.exists());self.assertEqual(next(x for x in preview if x["source_filename"]==early.name)["proposed_filename"],"2026-12-005-15.jpg")
+            rename_files_in_folder(year,config,dry_run=False,confirm=True,isolated_scope=True);self.assertFalse(early.exists());self.assertTrue((year/"2026-12-005-15.jpg").exists());self.assertTrue(canonical.exists());log=[json.loads(line) for line in (logs/"operations.jsonl").read_text().splitlines()];self.assertIn("planned",[event["outcome"] for event in log]);self.assertIn("started",[event["outcome"] for event in log]);self.assertIn("succeeded",[event["outcome"] for event in log])
+if __name__=="__main__":unittest.main()
