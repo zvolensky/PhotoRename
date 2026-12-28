@@ -4,7 +4,7 @@ import argparse, json, logging, sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from photoarchive_shadow import format_comparisons, shadow_compare
-from photoarchive_standalone import execute_standalone, plan_standalone
+from photoarchive_standalone import execute_standalone, plan_standalone, parse_manual_date
 from photoarchive_transfer_config import plan_daily_transfer_config, run_daily_transfer_config, run_pilot_config
 from photoarchive_transfer_execute import execute_transfer_plan
 from photoarchive_transfer_plan import plan_transfer, write_transfer_plan
@@ -28,7 +28,7 @@ def _preview_text(records):
         if len(deferred)>100:lines.append(f"... {len(deferred)-100} additional deferred items omitted")
     return "\n".join(lines)
 
-def _show_preview(root, records, allow_apply):
+def _show_preview(root, records, allow_apply, manual_dates=None):
     proposed=sum(record.get("action")=="rename" for record in records); preserved=sum(record.get("action")=="preserve" for record in records); deferred=len(records)-proposed-preserved
     window=tk.Toplevel(root);window.title("PhotoRename preview");width=min(1100,max(800,root.winfo_screenwidth()-100));height=min(700,max(450,root.winfo_screenheight()-180));window.geometry(f"{width}x{height}");window.minsize(700,400)
     ttk.Label(window,text=f"Proposed renames: {proposed}    Preserved canonical names: {preserved}    Deferred: {deferred}").pack(anchor="w",padx=12,pady=8)
@@ -37,11 +37,32 @@ def _show_preview(root, records, allow_apply):
     vertical=ttk.Scrollbar(frame,orient="vertical",command=tree.yview);horizontal=ttk.Scrollbar(frame,orient="horizontal",command=tree.xview);tree.configure(yscrollcommand=vertical.set,xscrollcommand=horizontal.set);tree.grid(row=0,column=0,sticky="nsew");vertical.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew");frame.rowconfigure(0,weight=1);frame.columnconfigure(0,weight=1)
     for record in records:
         status={"rename":"Rename","preserve":"Preserve","defer":"Review"}.get(record.get("action"),"Review");reason="; ".join(record.get("collision_warnings") or record.get("validation_results",[])[-2:]);tree.insert("", "end", values=(status,record.get("source_filename",""),record.get("proposed_filename") or "",reason))
-    choice=[False];buttons=ttk.Frame(window);buttons.pack(fill="x",padx=12,pady=10)
+    choice=[False]; updates={}; buttons=ttk.Frame(window);buttons.pack(fill="x",padx=12,pady=10)
     def close(value=False):choice[0]=value;window.destroy()
+    def set_date():
+        selected_item=tree.selection()
+        if not selected_item:
+            messagebox.showinfo("Set capture date","Select one deferred date-related row first.",parent=window); return
+        item=tree.item(selected_item[0]); source=item["values"][1]
+        record=next((r for r in records if r.get("source_filename")==source),None)
+        reason=" ".join(record.get("validation_results",[])) if record else ""
+        if not record or record.get("action")!="defer" or not any(token in reason.lower() for token in ("date","capture","unknown")):
+            messagebox.showinfo("Set capture date","Only deferred rows awaiting date evidence can be resolved.",parent=window); return
+        dialog=tk.Toplevel(window); dialog.title("Set capture date"); dialog.transient(window); dialog.resizable(False,False)
+        ttk.Label(dialog,text="Enter capture date as YYYY-MM or YYYY-MM-DD.\nThe year must match the selected annual archive folder.").pack(anchor="w",padx=12,pady=(12,6))
+        value=tk.StringVar(); entry=ttk.Entry(dialog,textvariable=value,width=18); entry.pack(anchor="w",padx=12); error=ttk.Label(dialog,text="",foreground="red"); error.pack(anchor="w",padx=12,pady=4)
+        def accept():
+            try:
+                folder_year=int(__import__("pathlib").Path(record["source_path"]).parent.name)
+                parse_manual_date(value.get().strip(),folder_year)
+            except (ValueError,TypeError) as exc:
+                error.config(text=str(exc)); return
+            updates[record["source_path"]]=value.get().strip(); dialog.destroy(); close(False)
+        ttk.Button(dialog,text="Apply date to preview",command=accept).pack(anchor="e",padx=12,pady=(2,12)); entry.focus_set(); dialog.bind("<Return>",lambda _event:accept()); window.wait_window(dialog)
+    ttk.Button(buttons,text="Set capture date",command=set_date).pack(side="left")
     ttk.Button(buttons,text="Cancel",command=lambda:close(False)).pack(side="right")
     if allow_apply:ttk.Button(buttons,text="Apply reviewed renames",command=lambda:close(True)).pack(side="right",padx=(0,8))
-    window.protocol("WM_DELETE_WINDOW",lambda:close(False));window.lift();window.focus_force();root.wait_window(window);return choice[0]
+    window.protocol("WM_DELETE_WINDOW",lambda:close(False));window.lift();window.focus_force();root.wait_window(window);return choice[0],updates
 
 def _run_gui(config_path):
     root=tk.Tk();root.title("PhotoRename");root.geometry("420x120");root.withdraw();selected=list(filedialog.askopenfilenames(parent=root,title="Select pictures to preview",initialdir=r"C:\Users\Thomas Zvolensky\Pictures",filetypes=[("Pictures","*.jpg *.jpeg *.png"), ("All files","*.*")]))
@@ -49,22 +70,27 @@ def _run_gui(config_path):
     folder=str(__import__("pathlib").Path(selected[0]).parent)
     if any(__import__("pathlib").Path(path).parent!=__import__("pathlib").Path(folder) for path in selected):
         messagebox.showerror("PhotoRename","Select files from one annual folder only. No files were changed.");return
-    root.deiconify();root.lift();cancelled=[False];progress=tk.Toplevel(root);progress.title("PhotoRename preview")
+    root.deiconify();root.lift();cancelled=[False];manual_dates={};progress=tk.Toplevel(root);progress.title("PhotoRename preview")
     label=tk.Label(progress,text="Preparing preview...");label.pack(padx=16,pady=8)
     tk.Button(progress,text="Cancel",command=lambda:cancelled.__setitem__(0,True)).pack(pady=(0,8))
     def update(done,total,phase):
         label.config(text=f"{phase}: {done} of {total}");progress.update_idletasks();progress.update()
     try:
-        records=plan_standalone(folder,config_path,progress=update,cancelled=lambda:cancelled[0],selected_paths=selected)
+        records=plan_standalone(folder,config_path,progress=update,cancelled=lambda:cancelled[0],selected_paths=selected,manual_dates=manual_dates)
     except InterruptedError:
         progress.destroy();messagebox.showinfo("PhotoRename preview","Preview cancelled. No files were changed.");return
     finally:
         if progress.winfo_exists():progress.destroy()
-    proposed={record["source_path"]:record["destination_path"] for record in records if record.get("action")=="rename"}
-    if not _show_preview(root,records,bool(proposed)):
-        return
-    completed=execute_standalone(folder,config_path,confirm=True,isolated_scope=True,expected=proposed,selected_paths=selected)
-    _show_preview(root,completed,False)
+    while True:
+        proposed={record["source_path"]:record["destination_path"] for record in records if record.get("action")=="rename"}
+        apply,updates=_show_preview(root,records,bool(proposed),manual_dates)
+        if updates:
+            manual_dates.update(updates)
+            records=plan_standalone(folder,config_path,selected_paths=selected,manual_dates=manual_dates)
+            continue
+        if not apply:return
+        completed=execute_standalone(folder,config_path,confirm=True,isolated_scope=True,expected=proposed,selected_paths=selected,manual_dates=manual_dates)
+        _show_preview(root,completed,False,manual_dates); return
 
 def main():
     parser=argparse.ArgumentParser(description="Preview or safely rename selected archive photos with PhotoArchiveCore.")

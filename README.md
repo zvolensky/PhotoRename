@@ -30,6 +30,10 @@ The nightly transfer is independent of standalone naming. It uses the centrally 
 
 Shadow comparison and synthetic transfer CLI interfaces remain available and are read-only or explicitly guarded as documented by their flags.
 
+### Manual capture-date review
+
+For a selected row deferred only because capture-date evidence is missing, use **Set capture date** in the preview. Enter `YYYY-MM` when the day is unknown or `YYYY-MM-DD` for an exact date. The year must match the selected annual folder and calendar dates (including leap days) are validated. The entry stays in memory until the preview is re-planned and explicitly applied, then is recorded as `manual_assignment` provenance in the append-only operation event. Conflicting EXIF evidence, duplicates, collisions and canonical names remain deferred or preserved.
+
 ## Validation
 
 Run the complete disposable regression suite:

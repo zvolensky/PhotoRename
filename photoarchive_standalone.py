@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,18 @@ from typing import Any
 from photoarchive_shadow import _core
 from photoarchive_transfer_execute import _append, _has_reparse_ancestor, _lock
 from photoarchive_transfer_plan import IMAGE_EXTENSIONS, _historical, batch_tool_dates, extract_capture_evidence
+
+def parse_manual_date(value: str, folder_year: int):
+    from photoarchive_core import provenance
+    match=re.fullmatch(r"(\d{4})-(\d{2})(?:-(\d{2}))?",value.strip())
+    if not match: raise ValueError("enter YYYY-MM or YYYY-MM-DD")
+    year,month,day=int(match.group(1)),int(match.group(2)),int(match.group(3) or 0)
+    if year!=folder_year: raise ValueError(f"date year must match selected annual folder {folder_year}")
+    try:
+        import calendar
+        if month<1 or month>12 or (day and not 1<=day<=calendar.monthrange(year,month)[1]): raise ValueError("date is not a valid calendar date")
+    except (ValueError,IndexError): raise ValueError("date is not a valid calendar date")
+    return provenance.HistoricalDate(year,month,day or None,provenance.DateProvenance.MANUAL_ASSIGNMENT,provenance.DateCertainty.EXACT if day else provenance.DateCertainty.PARTIAL,evidence_reference="user-entered standalone date")
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -71,7 +84,7 @@ def _inventory(root: Path, year: int, excluded: set[Path], selected_sizes: set[i
     return inventory, digests, names
 
 
-def plan_standalone(folder_path: str, archive_config_path: str | None, progress=None, cancelled=None, selected_paths: list[str] | None = None) -> list[dict[str, Any]]:
+def plan_standalone(folder_path: str, archive_config_path: str | None, progress=None, cancelled=None, selected_paths: list[str] | None = None, manual_dates: dict[str,str] | None = None) -> list[dict[str, Any]]:
     folder = Path(folder_path).resolve(); config, error = load_archive_config(archive_config_path)
     if not folder.is_dir():
         return [{"source_path": str(folder), "validation_results": ["selected folder is unavailable"]}]
@@ -85,6 +98,7 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
     if progress: progress(0,len(files),"Reading capture evidence")
     dates=batch_tool_dates([path for path in files if path.suffix.casefold() in IMAGE_EXTENSIONS])
     root = Path(config["archive_root"]).resolve(); excluded = {p.resolve() for p in files}; state: dict[int, tuple[list[Any], dict[str, str], set[str]]] = {}; reservations = []; seen: dict[str, str] = {}; candidates = []; selected_sizes=set()
+    folder_year=int(folder.name) if folder.name.isdigit() and len(folder.name)==4 else None
     for index,path in enumerate(files,1):
         if cancelled and cancelled(): raise InterruptedError("preview cancelled")
         if progress: progress(index,len(files),"Hashing and reading capture evidence")
@@ -103,6 +117,18 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
             elif (parsed.historical_year, parsed.display_month) != (historical.year, historical.month):
                 record["validation_results"].append("canonical_filename_conflicts_with_capture_evidence_preserved")
             results.append(record); continue
+        manual_value = None
+        if manual_dates:
+            for key, value in manual_dates.items():
+                if Path(key).resolve() == path:
+                    manual_value = value
+                    break
+        if historical is None and manual_value is not None and folder_year is not None:
+            try:
+                historical=parse_manual_date(manual_value,folder_year)
+                record["manual_capture_date"]=manual_value; record["capture_evidence"]["manual_assignment"]={"value":manual_value,"provenance":"manual_assignment"}; record["validation_results"].append("manual_capture_date_applied")
+            except ValueError as exc:
+                record["validation_results"].append(str(exc))
         if historical is None or evidence.get("conflicts"):
             record["validation_results"].append("unsupported_or_conflicting_capture_date_requires_review"); results.append(record); continue
         candidates.append((historical, _time_key(record), path.name.casefold(), record))
@@ -139,8 +165,8 @@ def _event(record: dict[str, Any], transaction_id: str, outcome: str, parent: st
     event.validate(); return {"schema_version": event.schema_version, "event_id": event.event_id, "transaction_id": transaction_id, "correlation_id": record["source_relative_path"], "recorded_at_utc": event.recorded_at_utc.isoformat(), "application": event.application, "operation_type": "rename", "outcome": outcome, "source": {"path": source.observed_path, "sha256": source.sha256, "size": source.size}, "destination": {"path": destination.observed_path, "sha256": destination.sha256, "size": destination.size}, "evidence": dict(event.evidence), "parent_event_id": parent}
 
 
-def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool = False, isolated_scope: bool = False, expected: dict[str, str] | None = None, selected_paths: list[str] | None = None) -> list[dict[str, Any]]:
-    records = plan_standalone(folder_path, archive_config_path, selected_paths=selected_paths)
+def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool = False, isolated_scope: bool = False, expected: dict[str, str] | None = None, selected_paths: list[str] | None = None, manual_dates: dict[str,str] | None = None) -> list[dict[str, Any]]:
+    records = plan_standalone(folder_path, archive_config_path, selected_paths=selected_paths, manual_dates=manual_dates)
     if not confirm or not isolated_scope:
         return records
     config, error = load_archive_config(archive_config_path)
@@ -148,7 +174,7 @@ def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool
     root = Path(config["archive_root"])
     try:
         with _lock(root):
-            records = plan_standalone(folder_path, archive_config_path, selected_paths=selected_paths); tx = str(uuid.uuid4())
+            records = plan_standalone(folder_path, archive_config_path, selected_paths=selected_paths, manual_dates=manual_dates); tx = str(uuid.uuid4())
             current = {record["source_path"]: record["destination_path"] for record in records if record.get("action") == "rename"}
             if expected is not None and current != expected:
                 for record in records: record.setdefault("validation_results", []).append("preview_changed_requires_new_confirmation")
