@@ -29,13 +29,13 @@ class TestPhotoRename(unittest.TestCase):
     def test_gui_uses_one_folder_picker_auto_config_and_requires_confirmation(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,_=self._config(root,archive);item=year/"IMG_20261215_080000.jpg";item.write_bytes(b"image")
-            with patch("PhotoRename.tk.Tk"),patch("PhotoRename.tk.Toplevel"),patch("PhotoRename.tk.Label"),patch("PhotoRename.tk.Button"),patch("PhotoRename._show_preview",return_value=False) as preview,patch("PhotoRename.filedialog.askdirectory",return_value=str(year)) as picker:
+            with patch("PhotoRename.tk.Tk"),patch("PhotoRename.tk.Toplevel"),patch("PhotoRename.tk.Label"),patch("PhotoRename.tk.Button"),patch("PhotoRename._show_preview",return_value=False) as preview,patch("PhotoRename.filedialog.askopenfilenames",return_value=(str(item),)) as picker:
                 PhotoRename._run_gui(str(config))
             self.assertEqual(picker.call_count,1);self.assertTrue(item.exists());self.assertTrue(preview.called)
     def test_gui_approval_and_stale_preview_are_guarded(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);archive=root/"archive";year=archive/"2026";year.mkdir(parents=True);config,_=self._config(root,archive);item=year/"IMG_20261215_080000.jpg";item.write_bytes(b"image")
-            with patch("PhotoRename.tk.Tk"),patch("PhotoRename.tk.Toplevel"),patch("PhotoRename.tk.Label"),patch("PhotoRename.tk.Button"),patch("PhotoRename._show_preview",side_effect=[True,False]),patch("PhotoRename.filedialog.askdirectory",return_value=str(year)):
+            with patch("PhotoRename.tk.Tk"),patch("PhotoRename.tk.Toplevel"),patch("PhotoRename.tk.Label"),patch("PhotoRename.tk.Button"),patch("PhotoRename._show_preview",side_effect=[True,False]),patch("PhotoRename.filedialog.askopenfilenames",return_value=(str(item),)):
                 PhotoRename._run_gui(str(config))
             self.assertFalse(item.exists());self.assertTrue((year/"2026-12-001-15.jpg").exists())
 if __name__=="__main__":unittest.main()

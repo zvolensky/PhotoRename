@@ -54,7 +54,7 @@ def _time_key(record: dict[str, Any]) -> tuple[int, int, int]:
         return 0, 0, 0
 
 
-def _inventory(root: Path, year: int, excluded: set[Path], archive_id: str, sequence: Any, hashes: Any) -> tuple[list[Any], dict[str, str], set[str]]:
+def _inventory(root: Path, year: int, excluded: set[Path], selected_sizes: set[int], archive_id: str, sequence: Any, hashes: Any) -> tuple[list[Any], dict[str, str], set[str]]:
     folder = root / str(year)
     if not folder.is_dir():
         raise ValueError("authoritative annual inventory is unavailable")
@@ -66,30 +66,32 @@ def _inventory(root: Path, year: int, excluded: set[Path], archive_id: str, sequ
         if parsed.historical_year == year:
             bucket = sequence.SequenceBucket(archive_id, year, parsed.display_month)
             inventory.append(sequence.SequenceInventoryItem(bucket, item.name, parsed.is_finalized_name))
-        if item.resolve() not in excluded:
+        if item.resolve() not in excluded and item.stat().st_size in selected_sizes:
             digest, _ = hashes.sha256_file(item); digests[digest] = str(item.relative_to(folder))
     return inventory, digests, names
 
 
-def plan_standalone(folder_path: str, archive_config_path: str | None, progress=None, cancelled=None) -> list[dict[str, Any]]:
+def plan_standalone(folder_path: str, archive_config_path: str | None, progress=None, cancelled=None, selected_paths: list[str] | None = None) -> list[dict[str, Any]]:
     folder = Path(folder_path).resolve(); config, error = load_archive_config(archive_config_path)
     if not folder.is_dir():
         return [{"source_path": str(folder), "validation_results": ["selected folder is unavailable"]}]
     core, core_error = _core(); results: list[dict[str, Any]] = []
-    files = sorted((p for p in folder.iterdir() if p.is_file()), key=lambda p: p.name.casefold())
+    files = sorted(([Path(path).resolve() for path in selected_paths] if selected_paths is not None else [p for p in folder.iterdir() if p.is_file()]), key=lambda p: p.name.casefold())
+    if any(not path.is_file() or path.parent.resolve()!=folder for path in files):
+        return [{"source_path":str(path),"validation_results":["selected files must be direct files from one folder"]} for path in files]
     if error or core_error:
         return [{"source_path": str(p), "source_filename": p.name, "validation_results": [error or core_error, "no_physical_rename"]} for p in files]
     filenames, _, sequence = core; from photoarchive_core import hashes, provenance
     if progress: progress(0,len(files),"Reading capture evidence")
     dates=batch_tool_dates([path for path in files if path.suffix.casefold() in IMAGE_EXTENSIONS])
-    root = Path(config["archive_root"]).resolve(); excluded = {p.resolve() for p in files}; state: dict[int, tuple[list[Any], dict[str, str], set[str]]] = {}; reservations = []; seen: dict[str, str] = {}; candidates = []
+    root = Path(config["archive_root"]).resolve(); excluded = {p.resolve() for p in files}; state: dict[int, tuple[list[Any], dict[str, str], set[str]]] = {}; reservations = []; seen: dict[str, str] = {}; candidates = []; selected_sizes=set()
     for index,path in enumerate(files,1):
         if cancelled and cancelled(): raise InterruptedError("preview cancelled")
         if progress: progress(index,len(files),"Hashing and reading capture evidence")
         record = {"source_path": str(path), "source_filename": path.name, "source_relative_path": path.name, "destination_path": None, "proposed_filename": None, "capture_evidence": None, "transfer_hash_sha256": None, "transfer_size_bytes": None, "validation_results": ["standalone_preview_only"], "collision_warnings": [], "action": "defer"}
         if path.suffix.casefold() not in IMAGE_EXTENSIONS:
             record["validation_results"].append("non_image_or_video_unchanged"); results.append(record); continue
-        digest, size = hashes.sha256_file(path); record["transfer_hash_sha256"], record["transfer_size_bytes"] = digest, size
+        digest, size = hashes.sha256_file(path); record["transfer_hash_sha256"], record["transfer_size_bytes"] = digest, size; selected_sizes.add(size)
         evidence = extract_capture_evidence(path, filenames, dates.get(str(path.resolve()),{})); record["capture_evidence"] = evidence
         historical = _historical(evidence, provenance)
         parsed = filenames.FilenameParser().parse(path.name)
@@ -114,7 +116,7 @@ def plan_standalone(folder_path: str, archive_config_path: str | None, progress=
             record["validation_results"].append("outside_configured_isolated_annual_archive_scope"); results.append(record); continue
         try:
             if historical.year not in state:
-                state[historical.year] = _inventory(root, historical.year, excluded, config["archive_uuid"], sequence, hashes)
+                state[historical.year] = _inventory(root, historical.year, excluded, selected_sizes, config["archive_uuid"], sequence, hashes)
             inventory, known, names = state[historical.year]
             if digest in known:
                 record["validation_results"].append("exact_duplicate_in_archive_requires_review"); results.append(record); continue
@@ -137,8 +139,8 @@ def _event(record: dict[str, Any], transaction_id: str, outcome: str, parent: st
     event.validate(); return {"schema_version": event.schema_version, "event_id": event.event_id, "transaction_id": transaction_id, "correlation_id": record["source_relative_path"], "recorded_at_utc": event.recorded_at_utc.isoformat(), "application": event.application, "operation_type": "rename", "outcome": outcome, "source": {"path": source.observed_path, "sha256": source.sha256, "size": source.size}, "destination": {"path": destination.observed_path, "sha256": destination.sha256, "size": destination.size}, "evidence": dict(event.evidence), "parent_event_id": parent}
 
 
-def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool = False, isolated_scope: bool = False, expected: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    records = plan_standalone(folder_path, archive_config_path)
+def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool = False, isolated_scope: bool = False, expected: dict[str, str] | None = None, selected_paths: list[str] | None = None) -> list[dict[str, Any]]:
+    records = plan_standalone(folder_path, archive_config_path, selected_paths=selected_paths)
     if not confirm or not isolated_scope:
         return records
     config, error = load_archive_config(archive_config_path)
@@ -146,7 +148,7 @@ def execute_standalone(folder_path: str, archive_config_path: str, confirm: bool
     root = Path(config["archive_root"])
     try:
         with _lock(root):
-            records = plan_standalone(folder_path, archive_config_path); tx = str(uuid.uuid4())
+            records = plan_standalone(folder_path, archive_config_path, selected_paths=selected_paths); tx = str(uuid.uuid4())
             current = {record["source_path"]: record["destination_path"] for record in records if record.get("action") == "rename"}
             if expected is not None and current != expected:
                 for record in records: record.setdefault("validation_results", []).append("preview_changed_requires_new_confirmation")

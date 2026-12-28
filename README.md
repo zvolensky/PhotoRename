@@ -4,7 +4,7 @@ PhotoRename uses PhotoArchiveCore v0.1.2 for standalone photo-name previews and 
 
 ## Standalone photo naming
 
-Launch PhotoRename normally and select one folder. The GUI automatically resolves the validated local archive context from `Documents\MediaTransferConfig\photoarchive-production-supervised.json`; it does not ask for a second configuration file. It shows readable proposals and deferred reasons, then requests confirmation only when guarded in-place archive renames are available. Positional use remains preview-only unless both physical-change flags are supplied; `--archive-config` remains an optional CLI override.
+Launch PhotoRename normally and select one or more pictures from one annual folder using the native Windows file picker. Only those files are previewed; other archive pictures are neither proposed nor content-hashed. The GUI automatically resolves the validated local archive context from `Documents\MediaTransferConfig\photoarchive-production-supervised.json`; it does not ask for a second configuration file. It shows readable proposals and deferred reasons, then requests confirmation only when guarded in-place archive renames are available. Positional use remains preview-only unless both physical-change flags are supplied; `--archive-config` remains an optional CLI override.
 
 Large previews immediately show a count/phase progress window with Cancel. Supported EXIF fields are read through bounded batch ExifTool calls rather than launching one process per image; hashing and inventory safety checks remain unchanged.
 

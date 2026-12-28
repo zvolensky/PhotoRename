@@ -44,15 +44,18 @@ def _show_preview(root, records, allow_apply):
     window.protocol("WM_DELETE_WINDOW",lambda:close(False));window.transient(root);window.grab_set();root.wait_window(window);return choice[0]
 
 def _run_gui(config_path):
-    root=tk.Tk();root.withdraw();folder=filedialog.askdirectory(title="Select Folder to Preview")
-    if not folder:return
+    root=tk.Tk();root.withdraw();selected=list(filedialog.askopenfilenames(title="Select pictures to preview",initialdir=r"C:\Users\Thomas Zvolensky\Pictures",filetypes=[("Pictures","*.jpg *.jpeg *.png"), ("All files","*.*")]))
+    if not selected:return
+    folder=str(__import__("pathlib").Path(selected[0]).parent)
+    if any(__import__("pathlib").Path(path).parent!=__import__("pathlib").Path(folder) for path in selected):
+        messagebox.showerror("PhotoRename","Select files from one annual folder only. No files were changed.");return
     cancelled=[False];progress=tk.Toplevel(root);progress.title("PhotoRename preview")
     label=tk.Label(progress,text="Preparing preview...");label.pack(padx=16,pady=8)
     tk.Button(progress,text="Cancel",command=lambda:cancelled.__setitem__(0,True)).pack(pady=(0,8))
     def update(done,total,phase):
         label.config(text=f"{phase}: {done} of {total}");progress.update_idletasks();progress.update()
     try:
-        records=plan_standalone(folder,config_path,progress=update,cancelled=lambda:cancelled[0])
+        records=plan_standalone(folder,config_path,progress=update,cancelled=lambda:cancelled[0],selected_paths=selected)
     except InterruptedError:
         progress.destroy();messagebox.showinfo("PhotoRename preview","Preview cancelled. No files were changed.");return
     finally:
@@ -60,7 +63,7 @@ def _run_gui(config_path):
     proposed={record["source_path"]:record["destination_path"] for record in records if record.get("action")=="rename"}
     if not _show_preview(root,records,bool(proposed)):
         return
-    completed=execute_standalone(folder,config_path,confirm=True,isolated_scope=True,expected=proposed)
+    completed=execute_standalone(folder,config_path,confirm=True,isolated_scope=True,expected=proposed,selected_paths=selected)
     _show_preview(root,completed,False)
 
 def main():
