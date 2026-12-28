@@ -4,7 +4,7 @@ import argparse, json, logging, sys
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from photoarchive_shadow import format_comparisons, shadow_compare
-from photoarchive_standalone import execute_standalone
+from photoarchive_standalone import execute_standalone, plan_standalone
 from photoarchive_transfer_config import plan_daily_transfer_config, run_daily_transfer_config, run_pilot_config
 from photoarchive_transfer_execute import execute_transfer_plan
 from photoarchive_transfer_plan import plan_transfer, write_transfer_plan
@@ -20,16 +20,28 @@ def _preview_text(records):
     preserved=[record for record in records if record.get("action")=="preserve"]
     deferred=[record for record in records if record.get("action")=="defer"]
     lines=[f"Proposed in-place renames: {len(proposed)}",f"Canonical names preserved: {len(preserved)}",f"Skipped/deferred: {len(deferred)}",""]
-    lines.extend(f"{record['source_filename']} -> {record['proposed_filename']}" for record in proposed)
+    lines.extend(f"{record['source_filename']} -> {record['proposed_filename']}" for record in proposed[:100])
+    if len(proposed)>100:lines.append(f"... {len(proposed)-100} additional proposals omitted from this dialog")
     if deferred:
         lines.extend(["","Skipped/deferred:"])
-        lines.extend(f"{record.get('source_filename','unknown')}: {record.get('validation_results',[])[-1]}" for record in deferred)
+        lines.extend(f"{record.get('source_filename','unknown')}: {record.get('validation_results',[])[-1]}" for record in deferred[:100])
+        if len(deferred)>100:lines.append(f"... {len(deferred)-100} additional deferred items omitted")
     return "\n".join(lines)
 
 def _run_gui(config_path):
     root=tk.Tk();root.withdraw();folder=filedialog.askdirectory(title="Select Folder to Preview")
     if not folder:return
-    records=rename_files_in_folder(folder,config_path,dry_run=True)
+    cancelled=[False];progress=tk.Toplevel(root);progress.title("PhotoRename preview")
+    label=tk.Label(progress,text="Preparing preview...");label.pack(padx=16,pady=8)
+    tk.Button(progress,text="Cancel",command=lambda:cancelled.__setitem__(0,True)).pack(pady=(0,8))
+    def update(done,total,phase):
+        label.config(text=f"{phase}: {done} of {total}");progress.update_idletasks();progress.update()
+    try:
+        records=plan_standalone(folder,config_path,progress=update,cancelled=lambda:cancelled[0])
+    except InterruptedError:
+        progress.destroy();messagebox.showinfo("PhotoRename preview","Preview cancelled. No files were changed.");return
+    finally:
+        if progress.winfo_exists():progress.destroy()
     proposed={record["source_path"]:record["destination_path"] for record in records if record.get("action")=="rename"}
     preview=_preview_text(records)
     if not proposed:

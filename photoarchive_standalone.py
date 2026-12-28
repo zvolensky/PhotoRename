@@ -10,7 +10,7 @@ from typing import Any
 
 from photoarchive_shadow import _core
 from photoarchive_transfer_execute import _append, _has_reparse_ancestor, _lock
-from photoarchive_transfer_plan import IMAGE_EXTENSIONS, _historical, extract_capture_evidence
+from photoarchive_transfer_plan import IMAGE_EXTENSIONS, _historical, batch_tool_dates, extract_capture_evidence
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -71,7 +71,7 @@ def _inventory(root: Path, year: int, excluded: set[Path], archive_id: str, sequ
     return inventory, digests, names
 
 
-def plan_standalone(folder_path: str, archive_config_path: str | None) -> list[dict[str, Any]]:
+def plan_standalone(folder_path: str, archive_config_path: str | None, progress=None, cancelled=None) -> list[dict[str, Any]]:
     folder = Path(folder_path).resolve(); config, error = load_archive_config(archive_config_path)
     if not folder.is_dir():
         return [{"source_path": str(folder), "validation_results": ["selected folder is unavailable"]}]
@@ -80,13 +80,17 @@ def plan_standalone(folder_path: str, archive_config_path: str | None) -> list[d
     if error or core_error:
         return [{"source_path": str(p), "source_filename": p.name, "validation_results": [error or core_error, "no_physical_rename"]} for p in files]
     filenames, _, sequence = core; from photoarchive_core import hashes, provenance
+    if progress: progress(0,len(files),"Reading capture evidence")
+    dates=batch_tool_dates([path for path in files if path.suffix.casefold() in IMAGE_EXTENSIONS])
     root = Path(config["archive_root"]).resolve(); excluded = {p.resolve() for p in files}; state: dict[int, tuple[list[Any], dict[str, str], set[str]]] = {}; reservations = []; seen: dict[str, str] = {}; candidates = []
-    for path in files:
+    for index,path in enumerate(files,1):
+        if cancelled and cancelled(): raise InterruptedError("preview cancelled")
+        if progress: progress(index,len(files),"Hashing and reading capture evidence")
         record = {"source_path": str(path), "source_filename": path.name, "source_relative_path": path.name, "destination_path": None, "proposed_filename": None, "capture_evidence": None, "transfer_hash_sha256": None, "transfer_size_bytes": None, "validation_results": ["standalone_preview_only"], "collision_warnings": [], "action": "defer"}
         if path.suffix.casefold() not in IMAGE_EXTENSIONS:
             record["validation_results"].append("non_image_or_video_unchanged"); results.append(record); continue
         digest, size = hashes.sha256_file(path); record["transfer_hash_sha256"], record["transfer_size_bytes"] = digest, size
-        evidence = extract_capture_evidence(path, filenames); record["capture_evidence"] = evidence
+        evidence = extract_capture_evidence(path, filenames, dates.get(str(path.resolve()),{})); record["capture_evidence"] = evidence
         historical = _historical(evidence, provenance)
         if historical is None or evidence.get("conflicts"):
             record["validation_results"].append("unsupported_or_conflicting_capture_date_requires_review"); results.append(record); continue

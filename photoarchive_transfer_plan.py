@@ -34,9 +34,24 @@ def _tiff_original(data: bytes) -> str | None:
     except (IndexError,UnicodeDecodeError,ValueError,struct.error): pass
     return None
 
-def extract_capture_evidence(path: Path, filenames: Any) -> dict[str,Any]:
+def batch_tool_dates(paths: list[Path]) -> dict[str, dict[str, str]]:
+    """Use ExifTool once per bounded batch; equivalent fields to _tool_dates."""
+    tool=shutil.which("exiftool") or r"C:\Users\Thomas Zvolensky\AppData\Local\Programs\ExifTool\ExifTool.exe"
+    if not Path(tool).is_file() or not paths:return {}
+    output={}
+    for start in range(0,len(paths),100):
+        try:
+            run=subprocess.run([tool,"-j","-DateTimeOriginal","-CreateDate","-ModifyDate",*[str(path) for path in paths[start:start+100]]],capture_output=True,text=True,check=False,timeout=30)
+            for item in json.loads(run.stdout or "[]"):
+                source=item.get("SourceFile")
+                if source:output[str(Path(source).resolve())]={key:value for key,value in item.items() if key in {"DateTimeOriginal","CreateDate","ModifyDate"} and isinstance(value,str)}
+        except (OSError,ValueError,subprocess.TimeoutExpired):
+            continue
+    return output
+
+def extract_capture_evidence(path: Path, filenames: Any, tool_dates: dict[str,str] | None=None) -> dict[str,Any]:
     """Prefer DateTimeOriginal; report Create/Modify differences rather than silently choosing one."""
-    dates=_tool_dates(path) if path.suffix.casefold() in IMAGE_EXTENSIONS else {}
+    dates=tool_dates if tool_dates is not None else (_tool_dates(path) if path.suffix.casefold() in IMAGE_EXTENSIONS else {})
     original=dates.get("DateTimeOriginal")
     if not original:
         try:
