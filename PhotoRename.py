@@ -41,15 +41,15 @@ def _show_preview(root, records, allow_apply):
     def close(value=False):choice[0]=value;window.destroy()
     ttk.Button(buttons,text="Cancel",command=lambda:close(False)).pack(side="right")
     if allow_apply:ttk.Button(buttons,text="Apply reviewed renames",command=lambda:close(True)).pack(side="right",padx=(0,8))
-    window.protocol("WM_DELETE_WINDOW",lambda:close(False));window.transient(root);window.grab_set();root.wait_window(window);return choice[0]
+    window.protocol("WM_DELETE_WINDOW",lambda:close(False));window.lift();window.focus_force();root.wait_window(window);return choice[0]
 
 def _run_gui(config_path):
-    root=tk.Tk();root.withdraw();selected=list(filedialog.askopenfilenames(title="Select pictures to preview",initialdir=r"C:\Users\Thomas Zvolensky\Pictures",filetypes=[("Pictures","*.jpg *.jpeg *.png"), ("All files","*.*")]))
+    root=tk.Tk();root.title("PhotoRename");root.geometry("420x120");root.withdraw();selected=list(filedialog.askopenfilenames(parent=root,title="Select pictures to preview",initialdir=r"C:\Users\Thomas Zvolensky\Pictures",filetypes=[("Pictures","*.jpg *.jpeg *.png"), ("All files","*.*")]))
     if not selected:return
     folder=str(__import__("pathlib").Path(selected[0]).parent)
     if any(__import__("pathlib").Path(path).parent!=__import__("pathlib").Path(folder) for path in selected):
         messagebox.showerror("PhotoRename","Select files from one annual folder only. No files were changed.");return
-    cancelled=[False];progress=tk.Toplevel(root);progress.title("PhotoRename preview")
+    root.deiconify();root.lift();cancelled=[False];progress=tk.Toplevel(root);progress.title("PhotoRename preview")
     label=tk.Label(progress,text="Preparing preview...");label.pack(padx=16,pady=8)
     tk.Button(progress,text="Cancel",command=lambda:cancelled.__setitem__(0,True)).pack(pady=(0,8))
     def update(done,total,phase):
