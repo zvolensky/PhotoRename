@@ -97,5 +97,14 @@ class TransferExecutionTests(unittest.TestCase):
             plan=self._plan(source,archive); plan[0]["duplicate_content"]["kind"]="sha256_exact_pre_tag_history"; historical=execute_transfer_plan(plan,str(archive),str(root),retain_sources=False,backup_root=str(backup),allow_duplicate_source_cleanup=True); self.assertEqual(historical[-1]["execution_outcome"],"deferred"); self.assertTrue(item.exists())
         finally:temp.cleanup()
 
+    def test_authorized_production_duplicate_cleanup_requires_current_bytes_and_backup(self):
+        temp,root,source,archive=self._roots()
+        try:
+            payload=b"production duplicate"; item=source/"20250103.jpg"; item.write_bytes(payload); target=archive/"2025"/"2025-01-001-03.jpg"; target.write_bytes(payload); backup=root/"backup"; backup.mkdir()
+            plan=self._plan(source,archive)
+            events=execute_transfer_plan(plan,str(archive),str(root),retain_sources=False,backup_root=str(backup),source_roots=[source],destination_roots=[archive],execution_mode="production",allow_duplicate_source_cleanup=True)
+            self.assertFalse(item.exists()); self.assertEqual(events[-1]["outcome"],"succeeded"); self.assertIsNotNone(events[-1]["evidence"]["duplicate_cleanup"])
+        finally:temp.cleanup()
+
 
 if __name__=="__main__":unittest.main()

@@ -72,7 +72,7 @@ def plan_videos(source_root: str, video_root: str, transaction_id: str) -> list[
         target = Path(record["destination_path"])
         if target.exists():
             target_digest, target_size = sha256_file(target)
-            record["duplicate_content"] = {"destination_path": str(target), "kind": "sha256_exact" if (target_digest, target_size) == (digest, size) else "destination_name_collision"}
+            record["duplicate_content"] = {"destination_path": str(target), "matches": [str(target)] if (target_digest, target_size) == (digest, size) else [], "kind": "sha256_exact" if (target_digest, target_size) == (digest, size) else "destination_name_collision", "description": "identical file bytes (SHA-256)" if (target_digest, target_size) == (digest, size) else "destination name collision"}
             record["validation_results"].append("video_destination_requires_review")
         record["operation_event"] = _event(record, transaction_id, "planned")
         records.append(record)

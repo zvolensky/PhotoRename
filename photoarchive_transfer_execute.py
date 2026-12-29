@@ -92,8 +92,8 @@ def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,reta
                 is_video=record.get("media_kind")=="video"
                 duplicate=record.get("duplicate_content")
                 if duplicate and allow_duplicate_source_cleanup:
-                    if execution_mode!="pilot" or retain_sources or duplicate.get("kind")!="sha256_exact" or not backup_root or not record.get("destination_path"):
-                        add(record,"deferred","duplicate cleanup requires explicit synthetic-pilot approval and verified backup");continue
+                    if execution_mode not in {"pilot","production"} or retain_sources or duplicate.get("kind")!="sha256_exact" or not backup_root or not record.get("destination_path"):
+                        add(record,"deferred","duplicate cleanup requires explicit authorized mode, current-byte match, and verified backup");continue
                     source,destination=Path(record["source_path"]),Path(record["destination_path"]);add(record,"started","duplicate cleanup verification started")
                     try:
                         digest,size=hashes.sha256_file(source)
