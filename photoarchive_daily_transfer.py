@@ -140,10 +140,12 @@ def _apply_supervised_limit(plan: list[dict[str, Any]], authorization: dict[str,
         raise ValueError("one or more explicitly allowed files are unavailable, duplicate, colliding, or uncertain")
 
 
-def _apply_unattended_policy(plan: list[dict[str, Any]]) -> None:
+def _apply_unattended_policy(plan: list[dict[str, Any]], allow_duplicate_cleanup: bool = False) -> None:
     """Approve only unambiguous planned images or legacy-compatible videos."""
     for record in plan:
-        approved = (
+        duplicate=record.get("duplicate_content") or {}
+        duplicate_approved = allow_duplicate_cleanup and duplicate.get("kind") == "sha256_exact" and bool(record.get("destination_path"))
+        approved = duplicate_approved or (
             record.get("media_kind") in {"image", "video"}
             and bool(record.get("proposed_filename"))
             and bool(record.get("source_path"))
@@ -204,7 +206,7 @@ def run_face_tagging(events: list[dict[str, Any]], transaction_id: str, tagging:
     from photoarchive_core.hashes import sha256_file
     observations: list[dict[str, Any]] = []
     for event in events:
-        if event.get("outcome") != "succeeded" or event.get("evidence", {}).get("media_kind") == "video":
+        if event.get("outcome") != "succeeded" or event.get("evidence", {}).get("media_kind") == "video" or event.get("evidence", {}).get("duplicate_cleanup"):
             continue
         destination = Path(event["destination"]["path"])
         command = [tagging["python_executable"], tagging["script_path"], str(destination)]
@@ -282,10 +284,12 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
     terminals = _terminal_copy_events(summary.get("events", []))
     by_correlation = {record.get("correlation_id"): record for record in plan if record.get("correlation_id")}
     succeeded = [event for event in terminals.values() if event.get("outcome") == "succeeded"]
+    published_succeeded = [event for event in succeeded if not event.get("evidence", {}).get("duplicate_cleanup")]
+    duplicate_cleaned = [event for event in succeeded if event.get("evidence", {}).get("duplicate_cleanup")]
     failed = [event for event in terminals.values() if event.get("outcome") == "failed"]
     reviewed = [record for record in plan if record.get("correlation_id") not in {event.get("correlation_id") for event in succeeded}]
-    pictures = [event for event in succeeded if event.get("evidence", {}).get("media_kind") != "video"]
-    videos = [event for event in succeeded if event.get("evidence", {}).get("media_kind") == "video"]
+    pictures = [event for event in published_succeeded if event.get("evidence", {}).get("media_kind") != "video"]
+    videos = [event for event in published_succeeded if event.get("evidence", {}).get("media_kind") == "video"]
     cleanup_authorized = summary.get("source_deletion") in {"production_verified_backup_then_cleanup", "simulated_verified_disposable_only"}
     cleanup_deleted = [event for event in succeeded if cleanup_authorized and event.get("evidence", {}).get("verified_backup") and not Path(event["source"]["path"]).exists()]
     cleanup_failures = [event for event in failed if cleanup_authorized and event.get("evidence", {}).get("verified_backup")]
@@ -326,7 +330,7 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
         f"Started: {_display_time(started)}",
         f"Completed: {_display_time(finished)} (elapsed {elapsed})",
         f"Discovered: {len(plan)}; eligible: {len(succeeded) + len(failed)}",
-        f"Pictures copied: {len(pictures)}; videos copied: {len(videos)}",
+        f"Pictures copied: {len(pictures)}; videos copied: {len(videos)}; exact duplicates cleaned: {len(duplicate_cleaned)}",
         f"Verified originals backed up: {len([event for event in succeeded if event.get('evidence', {}).get('verified_backup')])}",
         f"Verified source deletions: {len(cleanup_deleted)}; cleanup failures: {len(cleanup_failures)}",
         f"Deferred/review: {len(exceptions)} (exact duplicates {categories['exact duplicate']}; uncertain dates {categories['uncertain date']}; collisions {categories['collision']}; other {categories['other'] + categories['other failure']})",
@@ -334,7 +338,7 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
         "",
         "Completed files:",
     ]
-    for event in sorted(succeeded, key=lambda item: (item.get("source", {}).get("path", "").casefold(), item.get("correlation_id", ""))):
+    for event in sorted(published_succeeded, key=lambda item: (item.get("source", {}).get("path", "").casefold(), item.get("correlation_id", ""))):
         record = by_correlation.get(event.get("correlation_id"), {})
         source = record.get("source_relative_path", Path(event["source"]["path"]).name)
         published = Path(event["destination"]["path"]).name
@@ -411,7 +415,7 @@ def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
         _apply_supervised_limit(plan, authorization)
         write_transfer_plan(plan_path, plan)
     elif authorization["mode"] == "unattended_production":
-        _apply_unattended_policy(plan)
+        _apply_unattended_policy(plan, bool(authorization.get("allow_duplicate_source_cleanup", False)))
         _require_unattended_capacity(plan, config)
         write_transfer_plan(plan_path, plan)
     _append_proposals(config["operations_log"], plan)

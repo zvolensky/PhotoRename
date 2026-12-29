@@ -50,10 +50,13 @@ use the configured video root. Successful image and video transfers each retain 
 rehash the source and delete only that verified original; no deferred, failed, duplicate, or uncertain
 source is deleted.
 
-The optional `allow_duplicate_source_cleanup` policy is accepted only for a marked synthetic pilot with
-explicit simulated source deletion, a verified backup root, and a current destination hash equal to the
-incoming source hash. It never deletes an archive copy, never cleans up historical pre-tag matches without
-current-byte proof, and remains disabled by default.
+The optional `allow_duplicate_source_cleanup` policy is accepted only under the separately authorized
+`production` or marked synthetic `pilot` execution path, with source cleanup enabled, a verified backup
+root, and a current destination hash and size equal to the freshly rehashed incoming source. It writes
+backup evidence before unlinking, rehashes both source and matched destination immediately before unlink,
+and never deletes an archive copy. Historical pre-tag matches, incoming-batch duplicates, uncertain dates,
+Quick Share items, and changed or unverified inputs remain retained. The production flag remains disabled
+until the external authorization configuration is explicitly updated after review.
 
 ## Notification summaries
 

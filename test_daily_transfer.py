@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from photoarchive_daily_transfer import ProductionExecutionDisabled, _require_unattended_capacity, render_operational_summary, send_summary
+from photoarchive_daily_transfer import ProductionExecutionDisabled, _apply_unattended_policy, _require_unattended_capacity, render_operational_summary, run_face_tagging, send_summary
 from photoarchive_transfer_config import load_daily_config, plan_daily_transfer_config, run_daily_transfer_config
 from photoarchive_transfer_execute import MARKER
 
@@ -104,6 +104,18 @@ class DailyTransferTests(unittest.TestCase):
         self.assertIn("unknown.jpg - no supported capture date",body)
         self.assertIn("next: classify capture date, then re-plan",body)
         self.assertIn("backup: backup not verified",body)
+
+    def test_duplicate_cleanup_is_not_face_tagged_and_is_not_counted_as_publication(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); image=root/"published.jpg"; image.write_bytes(b"published"); tagger=root/"tag.py"; tagger.write_text("from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(b'CHANGED')",encoding="utf-8")
+            event={"outcome":"succeeded","operation_type":"copy","event_id":"e","correlation_id":"dup","source":{"path":str(root/"incoming.jpg")},"destination":{"path":str(image)},"evidence":{"media_kind":"image","verified_transfer_hash_sha256":"x","duplicate_cleanup":{"destination_path":str(image)}}}
+            self.assertEqual(run_face_tagging([event],"tx",{"python_executable":sys.executable,"script_path":str(tagger)},str(root/"ops.jsonl")),[]); self.assertEqual(image.read_bytes(),b"published")
+            status,body=render_operational_summary({"transaction_id":"tx","events":[event],"post_tag_observations":[]},[{"correlation_id":"dup","source_relative_path":"incoming.jpg","duplicate_content":{"kind":"sha256_exact","matches":["published.jpg"]},"validation_results":[]}])
+            self.assertEqual(status,"OK"); self.assertIn("exact duplicates cleaned: 1",body); self.assertNotIn("Pictures copied: 1",body)
+
+    def test_unattended_policy_approves_only_current_exact_duplicate_when_explicit(self):
+        plan=[{"media_kind":"image","source_path":"source.jpg","destination_path":"archive.jpg","transfer_hash_sha256":"x","transfer_size_bytes":4,"duplicate_content":{"kind":"sha256_exact"},"collision_warnings":[],"validation_results":[]},{"media_kind":"image","source_path":"source2.jpg","destination_path":"archive2.jpg","transfer_hash_sha256":"x","transfer_size_bytes":4,"duplicate_content":{"kind":"sha256_exact_pre_tag_history"},"collision_warnings":[],"validation_results":[]}]
+        _apply_unattended_policy(plan,True); self.assertTrue(plan[0]["execution_approved"]); self.assertFalse(plan[1]["execution_approved"])
 
     def _config(self, root: Path, *, delete: bool, notification_path: Path) -> tuple[dict, Path]:
         source=root/"source";archive=root/"archive";videos=root/"videos";external=root/"external"

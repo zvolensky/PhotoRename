@@ -106,5 +106,16 @@ class TransferExecutionTests(unittest.TestCase):
             self.assertFalse(item.exists()); self.assertEqual(events[-1]["outcome"],"succeeded"); self.assertIsNotNone(events[-1]["evidence"]["duplicate_cleanup"])
         finally:temp.cleanup()
 
+    def test_duplicate_cleanup_retains_source_on_destination_change_or_event_log_failure(self):
+        temp,root,source,archive=self._roots()
+        try:
+            payload=b"duplicate"; item=source/"20250104.jpg"; item.write_bytes(payload); target=archive/"2025"/"2025-01-001-04.jpg"; target.write_bytes(payload); backup=root/"backup"; backup.mkdir(); plan=self._plan(source,archive); target.write_bytes(b"changed")
+            failed=execute_transfer_plan(plan,str(archive),str(root),retain_sources=False,backup_root=str(backup),allow_duplicate_source_cleanup=True); self.assertEqual(failed[-1]["outcome"],"failed"); self.assertTrue(item.exists())
+            target.write_bytes(payload); plan=self._plan(source,archive)
+            with patch("photoarchive_transfer_execute._append",side_effect=OSError("fixture log failure")):
+                with self.assertRaises(OSError): execute_transfer_plan(plan,str(archive),str(root),retain_sources=False,backup_root=str(backup),allow_duplicate_source_cleanup=True)
+            self.assertTrue(item.exists())
+        finally:temp.cleanup()
+
 
 if __name__=="__main__":unittest.main()
