@@ -86,5 +86,16 @@ class TransferExecutionTests(unittest.TestCase):
             self.assertEqual(events[-1]["outcome"],"failed");self.assertTrue(item.exists())
         finally:temp.cleanup()
 
+    def test_explicit_pilot_duplicate_cleanup_requires_verified_destination_and_backup(self):
+        temp,root,source,archive=self._roots()
+        try:
+            payload=b"already published"; item=source/"20250102.jpg"; item.write_bytes(payload); target=archive/"2025"/"2025-01-001-02.jpg"; target.write_bytes(payload); backup=root/"backup"; backup.mkdir()
+            plan=self._plan(source,archive); self.assertEqual(plan[0]["duplicate_content"]["kind"],"sha256_exact")
+            events=execute_transfer_plan(plan,str(archive),str(root),retain_sources=False,backup_root=str(backup),allow_duplicate_source_cleanup=True)
+            self.assertFalse(item.exists()); self.assertEqual(events[-1]["outcome"],"succeeded"); self.assertEqual(events[-1]["evidence"]["duplicate_cleanup"]["destination_path"],str(target)); self.assertTrue(Path(events[-1]["evidence"]["verified_backup"]["path"]).is_file())
+            item.write_bytes(payload); plan=self._plan(source,archive); blocked=execute_transfer_plan(plan,str(archive),str(root),retain_sources=False,allow_duplicate_source_cleanup=True); self.assertEqual(blocked[-1]["execution_outcome"],"deferred"); self.assertTrue(item.exists())
+            plan=self._plan(source,archive); plan[0]["duplicate_content"]["kind"]="sha256_exact_pre_tag_history"; historical=execute_transfer_plan(plan,str(archive),str(root),retain_sources=False,backup_root=str(backup),allow_duplicate_source_cleanup=True); self.assertEqual(historical[-1]["execution_outcome"],"deferred"); self.assertTrue(item.exists())
+        finally:temp.cleanup()
+
 
 if __name__=="__main__":unittest.main()

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import shutil
 import smtplib
 import subprocess
 import uuid
@@ -86,9 +85,9 @@ def _append_proposals(path: str, plan: list[dict[str, Any]]) -> None:
             _append(path, event)
 
 
-def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str, str]:
+def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str, list[str]]:
     """Use prior verified pre-tag hashes only when their destination remains in this archive."""
-    trusted: dict[str, str] = {}
+    trusted: dict[str, list[str]] = {}
     directory = Path(log_directory)
     if not directory.is_dir():
         return trusted
@@ -99,7 +98,7 @@ def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str,
                 digest = item.get("evidence", {}).get("verified_transfer_hash_sha256")
                 destination = item.get("destination", {}).get("path")
                 if item.get("outcome") == "succeeded" and isinstance(digest, str) and destination and _inside(destination, archive_root):
-                    trusted[digest] = destination
+                    trusted.setdefault(digest, []).append(destination)
         except (OSError, ValueError):
             continue
     return trusted
@@ -237,12 +236,18 @@ def _terminal_copy_events(events: list[dict[str, Any]]) -> dict[str, dict[str, A
 
 def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> tuple[str, str]:
     if record.get("duplicate_content"):
-        return "exact duplicate", record["duplicate_content"].get("kind", "duplicate")
+        duplicate=record["duplicate_content"]; kind=duplicate.get("kind", "duplicate"); matches=duplicate.get("matches", [])
+        shown="; ".join(str(item) for item in matches) if matches else str(duplicate.get("destination_path", "unavailable"))
+        if kind == "sha256_exact_pre_tag_history":
+            return "exact duplicate", f"historical verified transfer SHA-256 match at {shown}; current destination bytes are not established"
+        if kind == "sha256_exact_incoming_batch":
+            return "exact duplicate", f"identical file bytes (SHA-256) also in incoming batch: {shown}"
+        return "exact duplicate", f"identical file bytes (SHA-256); matching archive path(s): {shown}"
     if record.get("collision_warnings"):
         return "collision", "; ".join(record["collision_warnings"])
     validation = record.get("validation_results", [])
     if "uncertain_date_requires_review" in validation:
-        return "uncertain date", "no supported capture date"
+        return "uncertain date", "no supported capture date; classify the date before publication"
     if "quick_share_excluded" in validation:
         return "other", "Quick Share excluded"
     if terminal and terminal.get("outcome") == "failed":
@@ -250,6 +255,16 @@ def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> t
     if not record.get("proposed_filename"):
         return "other", "no safe publication proposal"
     return "other", "requires review"
+
+
+def _exception_action(category: str, reason: str) -> str:
+    if category == "exact duplicate" and "historical verified" in reason:
+        return "inspect current destination/post-tag hash and backup evidence; retain source"
+    if category == "exact duplicate":
+        return "review matching paths; retain source and do not delete an archive copy"
+    if category == "uncertain date": return "classify capture date, then re-plan"
+    if category == "collision": return "resolve destination collision without resequencing existing files"
+    return "inspect the failed or deferred operation; source retained"
 
 
 def _display_time(value: str | None) -> str:
@@ -276,13 +291,18 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
     cleanup_failures = [event for event in failed if cleanup_authorized and event.get("evidence", {}).get("verified_backup")]
     categories = {"exact duplicate": 0, "uncertain date": 0, "collision": 0, "other": 0, "other failure": 0}
     exceptions: list[str] = []
+    observations={item.get("correlation_id"): item for item in summary.get("post_tag_observations", [])}
     for record in reviewed:
         terminal = terminals.get(record.get("correlation_id"))
         if terminal and terminal.get("outcome") == "succeeded":
             continue
         category, reason = _record_reason(record, terminal)
         categories[category] += 1
-        exceptions.append(f"{record.get('source_relative_path', record.get('source_filename', 'unknown'))} - {reason}")
+        source=record.get('source_relative_path', record.get('source_filename', 'unknown'))
+        backup="verified backup" if terminal and terminal.get("evidence", {}).get("verified_backup") else "backup not verified"
+        observation=observations.get(record.get("correlation_id")); integrity="not applicable"
+        if observation: integrity=observation.get("integrity_status", "observed; status unavailable")
+        exceptions.append(f"{source} - {reason} | integrity: {integrity}; backup: {backup} | next: {_exception_action(category, reason)}")
     tag_failed = [item for item in summary.get("post_tag_observations", []) if item.get("evidence", {}).get("face_tagging") != "completed"]
     tag_completed = len(summary.get("post_tag_observations", [])) - len(tag_failed)
     failures = bool(failed or tag_failed)
@@ -402,7 +422,8 @@ def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
     events = execute_transfer_plan(plan, archive_root, config["synthetic_test_root"], config["operations_log"],
                                    retain_sources=not delete_sources, transaction_id=transaction_id,
                                    destination_roots=[archive_root, video_root], allow_videos=True,
-                                   execution_mode="production" if production_mode else authorization["mode"], backup_root=config.get("backup_root"),source_roots=[source_root])
+                                   execution_mode="production" if production_mode else authorization["mode"], backup_root=config.get("backup_root"),source_roots=[source_root],
+                                   allow_duplicate_source_cleanup=bool(authorization.get("allow_duplicate_source_cleanup", False)))
     observations = run_face_tagging(events, transaction_id, config["tagging"], config["operations_log"])
     summary = {"transaction_id": transaction_id, "mode": authorization["mode"], "plan_path": str(plan_path), "operations_log": config["operations_log"], "started_at_utc": started_at.isoformat(), "finished_at_utc": datetime.now(timezone.utc).isoformat(),
                "events": events, "post_tag_observations": observations,

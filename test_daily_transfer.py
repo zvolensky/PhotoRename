@@ -89,6 +89,22 @@ class DailyTransferTests(unittest.TestCase):
         self.assertEqual(empty_status,"NO MEDIA")
         self.assertIn("Completed files:\n- none",empty)
 
+    def test_operational_summary_explains_duplicate_matches_integrity_backup_and_next_action(self):
+        plan=[
+            {"correlation_id":"current","source_relative_path":"phone/IMG_current.jpg","duplicate_content":{"kind":"sha256_exact","matches":["2026-12-001-15.jpg","2026-12-002-15.jpg"]},"validation_results":[]},
+            {"correlation_id":"historical","source_relative_path":"phone/IMG_historical.jpg","duplicate_content":{"kind":"sha256_exact_pre_tag_history","matches":["2026-12-003-15.jpg"]},"validation_results":[]},
+            {"correlation_id":"date","source_relative_path":"phone/unknown.jpg","validation_results":["uncertain_date_requires_review"]},
+        ]
+        summary={"transaction_id":"tx","events":[],"post_tag_observations":[]}
+        status,body=render_operational_summary(summary,plan)
+        self.assertEqual(status,"REVIEW REQUIRED")
+        self.assertIn("IMG_current.jpg - identical file bytes (SHA-256); matching archive path(s): 2026-12-001-15.jpg; 2026-12-002-15.jpg",body)
+        self.assertIn("IMG_historical.jpg - historical verified transfer SHA-256 match",body)
+        self.assertIn("current destination bytes are not established",body)
+        self.assertIn("unknown.jpg - no supported capture date",body)
+        self.assertIn("next: classify capture date, then re-plan",body)
+        self.assertIn("backup: backup not verified",body)
+
     def _config(self, root: Path, *, delete: bool, notification_path: Path) -> tuple[dict, Path]:
         source=root/"source";archive=root/"archive";videos=root/"videos";external=root/"external"
         source.mkdir();archive.mkdir();videos.mkdir();external.mkdir()

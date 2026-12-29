@@ -50,6 +50,11 @@ use the configured video root. Successful image and video transfers each retain 
 rehash the source and delete only that verified original; no deferred, failed, duplicate, or uncertain
 source is deleted.
 
+The optional `allow_duplicate_source_cleanup` policy is accepted only for a marked synthetic pilot with
+explicit simulated source deletion, a verified backup root, and a current destination hash equal to the
+incoming source hash. It never deletes an archive copy, never cleans up historical pre-tag matches without
+current-byte proof, and remains disabled by default.
+
 ## Notification summaries
 
 SMTP summaries are concise plain text, not raw JSON. They report local timing, unique file-level
@@ -57,6 +62,9 @@ picture/video and verified-cleanup counts, review/failure reasons, tag status, c
 mappings, and external transaction/plan/log references. Detailed hashes and operation records remain
 only in the external append-only plan and JSONL log. Subject status is `[OK]` only with no review items,
 `[REVIEW REQUIRED]` for deferred items, `[ERRORS]` for failures, and `[NO MEDIA]` when nothing is found.
+Each exception includes its source-relative path, all matching archive or incoming-batch paths when
+available, whether the match is current-byte or historical pre-tag evidence, backup/integrity status,
+and a recommended next action.
 
 Retain all verified backups until a separately approved retention policy exists; the backup root grows
 with every cleaned source. The original batch remains byte-for-byte unchanged. Scheduled switchover

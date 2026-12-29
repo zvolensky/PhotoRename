@@ -53,8 +53,9 @@ class TransferPlanTests(unittest.TestCase):
             plan=plan_transfer(str(source),str(archive),"synthetic-archive"); by_name={item["source_relative_path"]:item for item in plan}
             self.assertIn("quick_share_excluded",by_name["Quick Share\\20250104.jpg"]["validation_results"])
             self.assertIn("sha256_exact_incoming_batch",[item["duplicate_content"]["kind"] for item in by_name.values() if item["duplicate_content"]])
-            self.assertEqual(by_name["nested\\20250102.jpg"]["proposed_filename"],"2025-01-002-02.jpg")
+            self.assertEqual(by_name["nested\\20250102.jpg"]["proposed_filename"],None)
             self.assertEqual(by_name["20250103.jpg"]["proposed_filename"],None)
+            self.assertEqual(set(by_name["nested\\20250102.jpg"]["duplicate_content"]["matches"]),{"nested\\20250102.jpg","20250103.jpg"})
 
     def test_uncertain_duplicate_missing_inventory_and_video_require_review(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -71,6 +72,13 @@ class TransferPlanTests(unittest.TestCase):
             (source / "20260102.jpg").write_bytes(b"new")
             missing = {item["source_filename"]: item for item in plan_transfer(str(source), str(archive), "synthetic-archive")}["20260102.jpg"]
             self.assertIn("new_annual_destination_folder", missing["validation_results"])
+
+    def test_unknown_date_exact_archive_match_is_reported_before_date_review(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/"source"; archive=root/"archive"; source.mkdir(); destination=self._folder(archive,2025)
+            (source/"unknown.jpg").write_bytes(b"identical"); (destination/"2025-12-001-UNK.jpg").write_bytes(b"identical")
+            record=next(item for item in plan_transfer(str(source),str(archive),"synthetic-archive") if item["source_filename"]=="unknown.jpg")
+            self.assertEqual(record["duplicate_content"]["kind"],"sha256_exact"); self.assertIn("2025\\2025-12-001-UNK.jpg",record["duplicate_content"]["matches"])
 
     def test_capture_evidence_does_not_treat_filesystem_time_as_capture(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -94,11 +102,12 @@ class TransferPlanTests(unittest.TestCase):
             (source/"unknown.jpg").write_bytes(b"unknown")
             plan=plan_transfer(str(source),str(archive),"synthetic-archive")
             by_name={item["source_filename"]:item for item in plan}
-            self.assertEqual(by_name["IMG_20261215_080000.jpg"]["proposed_filename"],"2026-12-006-15.jpg")
-            self.assertEqual(by_name["IMG_20261215_235959.jpg"]["proposed_filename"],"2026-12-007-15.jpg")
-            self.assertEqual(by_name["IMG_20261226_120000.jpg"]["proposed_filename"],"2026-12-008-26.jpg")
+            self.assertEqual(by_name["IMG_20261215_080000.jpg"]["proposed_filename"],None)
+            self.assertEqual(by_name["IMG_20261215_235959.jpg"]["proposed_filename"],"2026-12-006-15.jpg")
+            self.assertEqual(by_name["IMG_20261226_120000.jpg"]["proposed_filename"],"2026-12-007-26.jpg")
             self.assertEqual(by_name["IMG_20270101_000001.jpg"]["proposed_filename"],"2027-01-001-01.jpg")
             self.assertEqual(by_name["IMG_20261215_080001.jpg"]["duplicate_content"]["kind"],"sha256_exact_incoming_batch")
+            self.assertEqual(by_name["IMG_20261215_080000.jpg"]["duplicate_content"]["kind"],"sha256_exact_incoming_batch")
             self.assertIsNone(by_name["unknown.jpg"]["proposed_filename"])
 
 

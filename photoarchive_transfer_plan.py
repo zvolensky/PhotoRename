@@ -85,9 +85,23 @@ def _year_inventory(root,year,archive_id,sequence,hashes):
             parsed=parser.parse(item.name)
             # Use names for the destination flat publication namespace; nested entries remain collision candidates.
             if parsed.historical_year==year: inventory.append(sequence.SequenceInventoryItem(sequence.SequenceBucket(archive_id,year,parsed.display_month),item.name,parsed.is_finalized_name))
-            digest,_=hashes.sha256_file(item); digest_paths[digest]=str(item.relative_to(folder))
+            digest,_=hashes.sha256_file(item); digest_paths.setdefault(digest,[]).append(str(item.relative_to(folder)))
     except OSError as exc:return None,{},f"destination inventory unavailable: {exc}",folder
     return inventory,digest_paths,"available",folder
+
+def _archive_duplicate_matches(root: Path, digest: str, size: int, limit: int = 10000) -> list[str]:
+    """Bounded read-only fallback for unknown-date exact-duplicate evidence."""
+    matches=[]; scanned=0
+    try:
+        for item in sorted((path for path in root.rglob("*") if path.is_file()), key=lambda path: str(path).casefold()):
+            scanned += 1
+            if scanned > limit: return []
+            if item.stat().st_size != size: continue
+            candidate,_ = __import__("photoarchive_core.hashes", fromlist=["sha256_file"]).sha256_file(item)
+            if candidate == digest: matches.append(str(item.relative_to(root)))
+    except OSError:
+        return []
+    return matches
 
 def _full_event(operation_log,record,transaction_id,outcome="planned",reason=None):
     source=operation_log.FileEvidence(record.get("source_path"),None,record.get("transfer_hash_sha256"),record.get("transfer_size_bytes"),None if record.get("source_path") else "source unavailable")
@@ -104,7 +118,7 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
     if error:return [{"validation_results":[error,"transfer_planning_blocked"]}]
     if not source.is_dir() or not root.is_dir() or not archive_id:return [{"validation_results":["source folder, archive root, and archive_id are required","transfer_planning_blocked"]}]
     filenames,operation_log,sequence=core; import photoarchive_core.hashes as hashes; import photoarchive_core.provenance as provenance
-    state={}; reservations=[]; seen_hashes={}; results=[]; candidates=[]
+    state={}; reservations=[]; results=[]; candidates=[]
     files=sorted((p for p in source.rglob("*") if p.is_file()),key=lambda p:str(p.relative_to(source)).casefold())
     for path in files:
         relative=str(path.relative_to(source)); record={"transaction_id":transaction_id,"correlation_id":str(uuid.uuid4()),"source_filename":path.name,"source_relative_path":relative,"source_path":str(path),"destination_year":None,"destination_folder":None,"destination_path":None,"proposed_filename":None,"duplicate_content":None,"collision_warnings":[],"capture_evidence":None,"transfer_hash_sha256":None,"transfer_size_bytes":None,"postprocessing_hash_sha256":None,"postprocessing_hash_status":"unavailable_until_future_face_tagging","validation_results":["plan_only_no_copy_no_source_cleanup_no_rename"]}
@@ -112,7 +126,11 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
         if path.suffix.casefold() in VIDEO_EXTENSIONS:record["validation_results"].append("video_handling_remains_existing_transfer_workflow");results.append(record);continue
         if path.suffix.casefold() not in IMAGE_EXTENSIONS:record["validation_results"].append("unsupported_media_for_image_planning");results.append(record);continue
         digest,size=hashes.sha256_file(path);record["transfer_hash_sha256"]=digest;record["transfer_size_bytes"]=size; evidence=extract_capture_evidence(path,filenames);record["capture_evidence"]=evidence; historical=_historical(evidence,provenance)
-        if historical is None:record["validation_results"].append("uncertain_date_requires_review");results.append(record);continue
+        if historical is None:
+            matches=_archive_duplicate_matches(root,digest,size)
+            if matches:
+                record["duplicate_content"]={"destination_path":str(root/matches[0]),"matches":matches,"kind":"sha256_exact","description":"identical file bytes (SHA-256)"}; record["destination_path"]=str(root/matches[0]); record["validation_results"].append("duplicate_content_requires_review"); results.append(record); continue
+            record["validation_results"].append("uncertain_date_requires_review");results.append(record);continue
         candidates.append((historical, relative.casefold(), record))
 
     # Sequence reservations are intentionally allocated by supported capture time, not source path.
@@ -135,19 +153,27 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
     def chronology_key(item):
         historical, relative, _ = item
         return (historical.year, historical.month, historical.day or 0, *capture_time_key(item[2]), relative)
-    for historical, _, record in sorted(candidates, key=chronology_key):
+    ordered_candidates=sorted(candidates, key=chronology_key)
+    grouped={}
+    for historical, _, record in ordered_candidates: grouped.setdefault(record["transfer_hash_sha256"], []).append(record)
+    eligible=[]
+    for digest, group in grouped.items():
+        if len(group)>1:
+            matches=sorted((item["source_relative_path"] for item in group), key=str.casefold)
+            for record in group:
+                record["duplicate_content"]={"matches":matches,"kind":"sha256_exact_incoming_batch","description":"identical file bytes (SHA-256)"}; record["validation_results"].append("duplicate_content_requires_review"); results.append(record)
+        else: eligible.append((next(item[0] for item in ordered_candidates if item[2] is group[0]), group[0]))
+    for historical, record in eligible:
         digest=record["transfer_hash_sha256"]; relative=record["source_relative_path"]
-        if digest in seen_hashes:
-            record["duplicate_content"]={"incoming_source":seen_hashes[digest],"kind":"sha256_exact_incoming_batch"};record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
-        seen_hashes[digest]=relative
         record["destination_year"]=historical.year
         if historical.year not in state:state[historical.year]=_year_inventory(root,historical.year,archive_id,sequence,hashes)
         inventory,known,status,folder=state[historical.year];record["destination_folder"]=str(folder)
         if inventory is None:record["validation_results"].append(status);results.append(record);continue
         if status=="new_destination_folder":record["validation_results"].append("new_annual_destination_folder")
-        if digest in known:record["duplicate_content"]={"destination_path":known[digest],"kind":"sha256_exact"};record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
+        if digest in known:
+            matches=sorted(known[digest],key=str.casefold); record["duplicate_content"]={"destination_path":str(folder/matches[0]),"matches":matches,"kind":"sha256_exact","description":"identical file bytes (SHA-256)"};record["destination_path"]=str(folder/matches[0]);record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
         if trusted_transfer_hashes and digest in trusted_transfer_hashes:
-            record["duplicate_content"]={"destination_path":trusted_transfer_hashes[digest],"kind":"sha256_exact_pre_tag_history"};record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
+            matches=sorted(trusted_transfer_hashes[digest],key=str.casefold); record["duplicate_content"]={"destination_path":matches[0],"matches":matches,"kind":"sha256_exact_pre_tag_history","description":"historical verified transfer hash; current bytes require integrity review"};record["destination_path"]=matches[0];record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
         parsed=filenames.FilenameParser().parse(path.name); bucket=sequence.SequenceBucket(archive_id,historical.year,historical.month)
         try:
             if parsed.is_finalized_name and parsed.historical_year==historical.year and parsed.display_month==historical.month:
