@@ -96,7 +96,7 @@ def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str,
         try:
             for line in log.read_text(encoding="utf-8").splitlines():
                 item=json.loads(line)
-                if item.get("operation_type")=="integrity_check": observations[item.get("correlation_id")]=item.get("evidence",{}).get("postprocessing_hash_sha256")
+                if item.get("operation_type")=="integrity_check" and item.get("outcome")=="observed": observations.setdefault(item.get("correlation_id"),[]).append(item)
         except (OSError, ValueError): continue
     for log in directory.glob("*.jsonl"):
         try:
@@ -104,9 +104,10 @@ def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str,
                 item = json.loads(line)
                 digest = item.get("evidence", {}).get("verified_transfer_hash_sha256")
                 destination = item.get("destination", {}).get("path")
-                if item.get("outcome") == "succeeded" and isinstance(digest, str) and destination and _inside(destination, archive_root):
-                    backup=item.get("evidence",{}).get("verified_backup") or {}
-                    trusted.setdefault(digest, []).append({"destination_path":destination,"backup_path":backup.get("path"),"source_hash_sha256":digest,"source_size_bytes":item.get("source",{}).get("size"),"post_tag_hash_sha256":observations.get(item.get("correlation_id"))})
+                if item.get("operation_type") == "copy" and item.get("outcome") == "succeeded" and not item.get("evidence",{}).get("duplicate_cleanup") and isinstance(digest, str) and destination and _inside(destination, archive_root):
+                    backup=item.get("evidence",{}).get("verified_backup") or {}; related=[obs for obs in observations.get(item.get("correlation_id"),[]) if obs.get("parent_event_id")==item.get("event_id") and obs.get("destination",{}).get("path")==destination]
+                    post_hash=related[0].get("evidence",{}).get("postprocessing_hash_sha256") if len(related)==1 else None
+                    trusted.setdefault(digest, []).append({"destination_path":destination,"backup_path":backup.get("path"),"source_hash_sha256":digest,"source_size_bytes":item.get("source",{}).get("size"),"post_tag_hash_sha256":post_hash,"prior_operation_type":item.get("operation_type"),"prior_outcome":item.get("outcome"),"prior_event_id":item.get("event_id"),"prior_transaction_id":item.get("transaction_id"),"prior_correlation_id":item.get("correlation_id")})
         except (OSError, ValueError):
             continue
     return trusted
@@ -149,11 +150,11 @@ def _apply_supervised_limit(plan: list[dict[str, Any]], authorization: dict[str,
         raise ValueError("one or more explicitly allowed files are unavailable, duplicate, colliding, or uncertain")
 
 
-def _apply_unattended_policy(plan: list[dict[str, Any]], allow_duplicate_cleanup: bool = False) -> None:
+def _apply_unattended_policy(plan: list[dict[str, Any]], allow_duplicate_cleanup: bool = False, allow_historical_cleanup: bool = False) -> None:
     """Approve only unambiguous planned images or legacy-compatible videos."""
     for record in plan:
         duplicate=record.get("duplicate_content") or {}
-        duplicate_approved = allow_duplicate_cleanup and duplicate.get("kind") == "sha256_exact" and bool(record.get("destination_path"))
+        duplicate_approved = allow_duplicate_cleanup and (duplicate.get("kind") == "sha256_exact" or (allow_historical_cleanup and duplicate.get("kind") == "sha256_exact_pre_tag_history_pixel_verified" and duplicate.get("historical_pixel_verified") is True)) and bool(record.get("destination_path"))
         approved = duplicate_approved or (
             record.get("media_kind") in {"image", "video"}
             and bool(record.get("proposed_filename"))
@@ -427,7 +428,7 @@ def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
         _apply_supervised_limit(plan, authorization)
         write_transfer_plan(plan_path, plan)
     elif authorization["mode"] == "unattended_production":
-        _apply_unattended_policy(plan, bool(authorization.get("allow_duplicate_source_cleanup", False)))
+        _apply_unattended_policy(plan, bool(authorization.get("allow_duplicate_source_cleanup", False)), bool(authorization.get("allow_historical_duplicate_cleanup", False)))
         _require_unattended_capacity(plan, config)
         write_transfer_plan(plan_path, plan)
     _append_proposals(config["operations_log"], plan)

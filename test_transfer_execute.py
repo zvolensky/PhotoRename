@@ -117,5 +117,18 @@ class TransferExecutionTests(unittest.TestCase):
             self.assertTrue(item.exists())
         finally:temp.cleanup()
 
+    def test_historical_pixel_verified_cleanup_end_to_end_with_metadata_only_difference(self):
+        from PIL import Image, PngImagePlugin
+        from photoarchive_core.hashes import sha256_file
+        temp,root,source,archive=self._roots()
+        try:
+            source_file=source/"20250105.png"; backup_old=root/"old-backup.png"; destination=archive/"2025"/"2025-01-001-05.png"; pixels=[(1,2,3),(4,5,6)]
+            image=Image.new("RGB",(2,1)); image.putdata(pixels); image.save(source_file); image.save(backup_old); info=PngImagePlugin.PngInfo(); info.add_text("tag","face"); tagged=Image.new("RGB",(2,1)); tagged.putdata(pixels); tagged.save(destination,pnginfo=info)
+            digest,size=sha256_file(source_file); history={"source_hash_sha256":digest,"source_size_bytes":size,"backup_path":str(backup_old),"destination_path":str(destination),"post_tag_hash_sha256":None,"prior_operation_type":"copy","prior_outcome":"succeeded","prior_event_id":"prior","prior_transaction_id":"prior-tx","prior_correlation_id":"prior-correlation"}
+            record={"source_path":str(source_file),"source_relative_path":source_file.name,"source_filename":source_file.name,"destination_path":str(destination),"transfer_hash_sha256":digest,"transfer_size_bytes":size,"media_kind":"image","proposed_filename":None,"duplicate_content":{"kind":"sha256_exact_pre_tag_history_pixel_verified","historical_pixel_verified":True,"historical_history":history,"matches":[str(destination)]},"validation_results":[],"collision_warnings":[]}
+            events=execute_transfer_plan([record],str(archive),str(root),retain_sources=False,backup_root=str(root/"new-backup"),source_roots=[source],destination_roots=[archive],execution_mode="production",allow_duplicate_source_cleanup=True)
+            self.assertFalse(source_file.exists()); self.assertEqual(events[-1]["outcome"],"succeeded"); self.assertEqual(events[-1]["evidence"]["duplicate_cleanup"]["kind"],"historical_pixel_verified")
+        finally:temp.cleanup()
+
 
 if __name__=="__main__":unittest.main()

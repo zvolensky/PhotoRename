@@ -88,6 +88,10 @@ class TransferPlanTests(unittest.TestCase):
                 normal=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive") if x["source_filename"]==item.name)
                 estimated=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive",allow_creation_fallback=True) if x["source_filename"]==item.name)
             self.assertIn("uncertain_date_requires_review",normal["validation_results"]); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["estimated"],True); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["capture_date_claim"],False); self.assertEqual(estimated["destination_year"],2026)
+            malformed=source/"IMG_20261340_250000.jpg"; malformed.write_bytes(b"bad")
+            with patch("photoarchive_transfer_plan._windows_creation_datetime",return_value=__import__("datetime").datetime(2026,12,29,23,59)):
+                malformed_record=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive",allow_creation_fallback=True) if x["source_filename"]==malformed.name)
+            self.assertIsNone(malformed_record["capture_evidence"].get("creation_date_fallback")); self.assertIn("malformed recognized filename date",malformed_record["capture_evidence"]["conflicts"])
 
     def test_historical_pixel_proof_accepts_metadata_only_change_and_rejects_pixel_change(self):
         from PIL import Image, PngImagePlugin
@@ -97,7 +101,7 @@ class TransferPlanTests(unittest.TestCase):
             altered=Image.new("RGB",(2,1)); altered.putdata(pixels); info=PngImagePlugin.PngInfo(); info.add_text("note","tagged"); altered.save(destination,pnginfo=info)
             from photoarchive_core import hashes
             from photoarchive_core.hashes import sha256_file
-            digest,size=sha256_file(source); history={"source_hash_sha256":digest,"source_size_bytes":size,"backup_path":str(backup),"destination_path":str(destination),"post_tag_hash_sha256":None}
+            digest,size=sha256_file(source); history={"source_hash_sha256":digest,"source_size_bytes":size,"backup_path":str(backup),"destination_path":str(destination),"post_tag_hash_sha256":None,"prior_operation_type":"copy","prior_outcome":"succeeded","prior_event_id":"event","prior_transaction_id":"tx","prior_correlation_id":"corr"}
             self.assertTrue(_historical_pixel_proof(source,history,hashes))
             altered.putpixel((0,0),(99,99,99)); altered.save(destination,pnginfo=info); self.assertFalse(_historical_pixel_proof(source,history,hashes))
 

@@ -7,6 +7,7 @@ import struct
 import subprocess
 import uuid
 import os
+import re
 from pathlib import Path
 from typing import Any
 from photoarchive_shadow import _core
@@ -54,7 +55,6 @@ def _windows_creation_datetime(path: Path):
     if os.name != "nt": return None
     try:
         stat=path.stat(); raw=getattr(stat,"st_birthtime",None)
-        if raw is None: raw=getattr(stat,"st_ctime",None)
         if raw is None: return None
         value=dt.datetime.fromtimestamp(raw).astimezone(); now=dt.datetime.now().astimezone()
         if value > now + dt.timedelta(minutes=5) or value.year < 2000 or value.year > now.year + 1: return None
@@ -69,7 +69,8 @@ def extract_capture_evidence(path: Path, filenames: Any, tool_dates: dict[str,st
         try:
             raw=path.read_bytes(); marker=raw.find(b"Exif\x00\x00"); original=_tiff_original(raw[marker+6:]) if marker>=0 else None
         except OSError: original=None
-    evidence={"capture_metadata":None,"recognized_filename":None,"metadata_create_date":dates.get("CreateDate"),"metadata_modify_date":dates.get("ModifyDate"),"filesystem_creation_timestamp":dt.datetime.fromtimestamp(path.stat().st_ctime).isoformat(),"filesystem_creation_time_is_capture_evidence":False,"conflicts":[]}
+    observed_creation=_windows_creation_datetime(path)
+    evidence={"capture_metadata":None,"recognized_filename":None,"metadata_create_date":dates.get("CreateDate"),"metadata_modify_date":dates.get("ModifyDate"),"filesystem_creation_timestamp":observed_creation.isoformat() if observed_creation else None,"filesystem_creation_time_is_capture_evidence":False,"conflicts":[]}
     if original:
         try:
             value=dt.datetime.strptime(original,"%Y:%m:%d %H:%M:%S"); evidence["capture_metadata"]={"raw":original,"source":"DateTimeOriginal","year":value.year,"month":value.month,"day":value.day}
@@ -79,10 +80,17 @@ def extract_capture_evidence(path: Path, filenames: Any, tool_dates: dict[str,st
         except ValueError: evidence["conflicts"].append("invalid DateTimeOriginal")
     parsed=filenames.FilenameParser().parse(path.name)
     if parsed.historical_year is not None and parsed.historical_month is not None:evidence["recognized_filename"]={"original_filename":parsed.original_filename,"provenance":parsed.provenance.value,"year":parsed.historical_year,"month":parsed.historical_month,"day":parsed.historical_day,"capture_time":parsed.capture_time.isoformat() if parsed.capture_time else None}
-    if allow_creation_fallback and evidence["recognized_filename"] is None:
-        value=_windows_creation_datetime(path)
-        if value is not None:
-            evidence["creation_date_fallback"]={"local_timestamp":value.isoformat(),"source":"Windows birth/creation timestamp","estimated":True,"capture_date_claim":False,"year":value.year,"month":value.month,"day":value.day}
+    return evidence
+
+def apply_creation_date_fallback(path: Path, evidence: dict[str,Any]) -> dict[str,Any]:
+    if evidence.get("capture_metadata") or evidence.get("recognized_filename") or evidence.get("conflicts"): return evidence
+    parsed=__import__("photoarchive_core.filenames",fromlist=["FilenameParser"]).FilenameParser().parse(path.name)
+    if parsed.is_finalized_name or parsed.historical_year is not None or parsed.historical_month is not None: return evidence
+    if re.search(r"(?:IMG|VID)_\d{8}(?:[_-]\d{6})?",path.stem,re.IGNORECASE) or re.search(r"\b\d{8}\b",path.stem):
+        evidence.setdefault("conflicts",[]).append("malformed recognized filename date"); return evidence
+    value=_windows_creation_datetime(path)
+    if value is not None:
+        evidence["creation_date_fallback"]={"local_timestamp":value.isoformat(),"source":"Windows birth/creation timestamp","estimated":True,"capture_date_claim":False,"year":value.year,"month":value.month,"day":value.day}
     return evidence
 
 def _historical(evidence, provenance):
@@ -107,19 +115,19 @@ def _year_inventory(root,year,archive_id,sequence,hashes):
     except OSError as exc:return None,{},f"destination inventory unavailable: {exc}",folder
     return inventory,digest_paths,"available",folder
 
-def _archive_duplicate_matches(root: Path, digest: str, size: int, limit: int = 10000) -> list[str]:
+def _archive_duplicate_matches(root: Path, digest: str, size: int, limit: int = 10000) -> tuple[list[str],bool,str|None]:
     """Bounded read-only fallback for unknown-date exact-duplicate evidence."""
     matches=[]; scanned=0
     try:
         for item in sorted((path for path in root.rglob("*") if path.is_file()), key=lambda path: str(path).casefold()):
             scanned += 1
-            if scanned > limit: return []
+            if scanned > limit: return [],False,"archive duplicate scan limit exceeded"
             if item.stat().st_size != size: continue
             candidate,_ = __import__("photoarchive_core.hashes", fromlist=["sha256_file"]).sha256_file(item)
             if candidate == digest: matches.append(str(item.relative_to(root)))
-    except OSError:
-        return []
-    return matches
+    except OSError as exc:
+        return [],False,f"archive duplicate scan failed: {exc}"
+    return matches,True,None
 
 def _full_event(operation_log,record,transaction_id,outcome="planned",reason=None):
     source=operation_log.FileEvidence(record.get("source_path"),None,record.get("transfer_hash_sha256"),record.get("transfer_size_bytes"),None if record.get("source_path") else "source unavailable")
@@ -137,6 +145,7 @@ def _normalized_pixels(path: Path):
     except (OSError,ValueError,ImportError): return None
 
 def _historical_pixel_proof(source: Path, history: dict[str,Any], hashes: Any) -> bool:
+    if history.get("prior_operation_type")!="copy" or history.get("prior_outcome")!="succeeded" or not history.get("prior_event_id") or not history.get("prior_transaction_id") or not history.get("prior_correlation_id"): return False
     backup=Path(history.get("backup_path","")); destination=Path(history.get("destination_path",""))
     if not backup.is_file() or not destination.is_file(): return False
     try:
@@ -145,7 +154,9 @@ def _historical_pixel_proof(source: Path, history: dict[str,Any], hashes: Any) -
         destination_hash,destination_size=hashes.sha256_file(destination)
         post_hash=history.get("post_tag_hash_sha256")
         if post_hash and destination_hash != post_hash: return False
-        return _normalized_pixels(source)==_normalized_pixels(backup)==_normalized_pixels(destination)
+        source_pixels=_normalized_pixels(source); backup_pixels=_normalized_pixels(backup); destination_pixels=_normalized_pixels(destination)
+        if source_pixels is None or backup_pixels is None or destination_pixels is None: return False
+        return source_pixels==backup_pixels==destination_pixels
     except OSError: return False
 
 def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_id:str|None=None,trusted_transfer_hashes:dict[str,Any]|None=None,allow_creation_fallback:bool=False,allow_historical_pixel_matches:bool=False)->list[dict[str,Any]]:
@@ -165,11 +176,19 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
         if path.suffix.casefold() not in IMAGE_EXTENSIONS:record["validation_results"].append("unsupported_media_for_image_planning");results.append(record);continue
         digest,size=hashes.sha256_file(path);record["transfer_hash_sha256"]=digest;record["transfer_size_bytes"]=size; evidence=extract_capture_evidence(path,filenames);record["capture_evidence"]=evidence; historical=_historical(evidence,provenance)
         if historical is None:
-            matches=_archive_duplicate_matches(root,digest,size)
+            if trusted_transfer_hashes and digest in trusted_transfer_hashes:
+                histories=trusted_transfer_hashes[digest] if isinstance(trusted_transfer_hashes[digest],list) else [trusted_transfer_hashes[digest]]
+                proof=allow_historical_pixel_matches and len(histories)==1 and any(_historical_pixel_proof(path,history,hashes) for history in histories if isinstance(history,dict))
+                matches=sorted([history.get("destination_path","") if isinstance(history,dict) else str(history) for history in histories],key=str.casefold)
+                kind="sha256_exact_pre_tag_history_pixel_verified" if proof else "sha256_exact_pre_tag_history"
+                record["duplicate_content"]={"destination_path":matches[0],"matches":matches,"kind":kind,"historical_pixel_verified":proof,"historical_history":histories[0] if proof and len(histories)==1 else None,"description":"current exact orientation-normalized pixels verified against independently backed-up original" if proof else "historical verified transfer hash; current bytes require integrity review"};record["destination_path"]=matches[0];record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
+            matches,complete,scan_reason=_archive_duplicate_matches(root,digest,size)
+            if not complete:
+                record["validation_results"].append("archive_duplicate_scan_incomplete_requires_review"); record["duplicate_scan_evidence"]={"complete":False,"reason":scan_reason}; results.append(record); continue
             if matches:
                 record["duplicate_content"]={"destination_path":str(root/matches[0]),"matches":matches,"kind":"sha256_exact","description":"identical file bytes (SHA-256)"}; record["destination_path"]=str(root/matches[0]); record["validation_results"].append("duplicate_content_requires_review"); results.append(record); continue
             if allow_creation_fallback:
-                evidence=extract_capture_evidence(path,filenames,allow_creation_fallback=True); record["capture_evidence"]=evidence; historical=_historical(evidence,provenance)
+                evidence=apply_creation_date_fallback(path,evidence); record["capture_evidence"]=evidence; historical=_historical(evidence,provenance)
                 if historical is not None: record["validation_results"].append("estimated_creation_date_requires_review")
         if historical is None:
             record["validation_results"].append("uncertain_date_requires_review");results.append(record);continue
@@ -216,11 +235,11 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
             matches=sorted(known[digest],key=str.casefold); record["duplicate_content"]={"destination_path":str(folder/matches[0]),"matches":matches,"kind":"sha256_exact","description":"identical file bytes (SHA-256)"};record["destination_path"]=str(folder/matches[0]);record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
         if trusted_transfer_hashes and digest in trusted_transfer_hashes:
             histories=trusted_transfer_hashes[digest] if isinstance(trusted_transfer_hashes[digest],list) else [trusted_transfer_hashes[digest]]
-            proof=allow_historical_pixel_matches and any(_historical_pixel_proof(Path(record["source_path"]),history,hashes) for history in histories if isinstance(history,dict))
+            proof=allow_historical_pixel_matches and len(histories)==1 and any(_historical_pixel_proof(Path(record["source_path"]),history,hashes) for history in histories if isinstance(history,dict))
             matches=sorted([history.get("destination_path","") if isinstance(history,dict) else str(history) for history in histories],key=str.casefold)
             kind="sha256_exact_pre_tag_history_pixel_verified" if proof else "sha256_exact_pre_tag_history"
-            record["duplicate_content"]={"destination_path":matches[0],"matches":matches,"kind":kind,"historical_pixel_verified":proof,"description":"current exact orientation-normalized pixels verified against independently backed-up original" if proof else "historical verified transfer hash; current bytes require integrity review"};record["destination_path"]=matches[0];record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
-        parsed=filenames.FilenameParser().parse(path.name); bucket=sequence.SequenceBucket(archive_id,historical.year,historical.month)
+            record["duplicate_content"]={"destination_path":matches[0],"matches":matches,"kind":kind,"historical_pixel_verified":proof,"historical_history":histories[0] if proof and len(histories)==1 else None,"description":"current exact orientation-normalized pixels verified against independently backed-up original" if proof else "historical verified transfer hash; current bytes require integrity review"};record["destination_path"]=matches[0];record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
+        path=Path(record["source_path"]); parsed=filenames.FilenameParser().parse(path.name); bucket=sequence.SequenceBucket(archive_id,historical.year,historical.month)
         try:
             if parsed.is_finalized_name and parsed.historical_year==historical.year and parsed.display_month==historical.month:
                 proposal_name=path.name; seq=parsed.display_sequence; record["validation_results"].append("compliant_existing_filename_preserved")
