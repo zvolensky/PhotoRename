@@ -66,7 +66,7 @@ def recover_interrupted(archive_root,synthetic_root,transaction_id=None):
     pattern=f".photoarchive-transfer-{transaction_id}-*.tmp" if transaction_id else ".photoarchive-transfer-*.tmp";removed=[]
     for temp in root.rglob(pattern):temp.unlink();removed.append(str(temp))
     return removed
-def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,retain_sources=False,transaction_id=None,destination_roots=None,allow_videos=False,execution_mode="pilot",backup_root=None,source_roots=None,allow_duplicate_source_cleanup=False):
+def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,retain_sources=False,transaction_id=None,destination_roots=None,allow_videos=False,execution_mode="pilot",backup_root=None,source_roots=None,allow_duplicate_source_cleanup=False,allow_historical_duplicate_cleanup=False):
     core,error=_core();root,guard=Path(archive_root),Path(synthetic_root);tx=transaction_id or str(uuid.uuid4())
     if error:return [{"transaction_id":tx,"execution_outcome":"deferred","reason":error}]
     try:uuid.UUID(tx)
@@ -95,7 +95,7 @@ def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,reta
                 duplicate=record.get("duplicate_content")
                 if duplicate and allow_duplicate_source_cleanup:
                     historical=duplicate.get("kind")=="sha256_exact_pre_tag_history_pixel_verified"
-                    if execution_mode not in {"pilot","production"} or retain_sources or (duplicate.get("kind")!="sha256_exact" and not (historical and duplicate.get("historical_pixel_verified") is True)) or not backup_root or not record.get("destination_path") or "quick_share_excluded" in record.get("validation_results",[]):
+                    if execution_mode not in {"pilot","production"} or retain_sources or (duplicate.get("kind")!="sha256_exact" and not (historical and allow_historical_duplicate_cleanup and duplicate.get("historical_pixel_verified") is True)) or not backup_root or not record.get("destination_path") or "quick_share_excluded" in record.get("validation_results",[]):
                         add(record,"deferred","duplicate cleanup requires explicit authorized mode, current-byte match, and verified backup");continue
                     source,destination=Path(record["source_path"]),Path(record["destination_path"]);add(record,"started","duplicate cleanup verification started")
                     try:

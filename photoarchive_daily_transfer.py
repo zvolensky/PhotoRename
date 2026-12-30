@@ -440,7 +440,7 @@ def run_daily_transfer(config: dict[str, Any]) -> dict[str, Any]:
                                    retain_sources=not delete_sources, transaction_id=transaction_id,
                                    destination_roots=[archive_root, video_root], allow_videos=True,
                                    execution_mode="production" if production_mode else authorization["mode"], backup_root=config.get("backup_root"),source_roots=[source_root],
-                                   allow_duplicate_source_cleanup=bool(authorization.get("allow_duplicate_source_cleanup", False)))
+                                   allow_duplicate_source_cleanup=bool(authorization.get("allow_duplicate_source_cleanup", False)), allow_historical_duplicate_cleanup=bool(authorization.get("allow_historical_duplicate_cleanup", False)))
     observations = run_face_tagging(events, transaction_id, config["tagging"], config["operations_log"])
     summary = {"transaction_id": transaction_id, "mode": authorization["mode"], "plan_path": str(plan_path), "operations_log": config["operations_log"], "started_at_utc": started_at.isoformat(), "finished_at_utc": datetime.now(timezone.utc).isoformat(),
                "events": events, "post_tag_observations": observations,
