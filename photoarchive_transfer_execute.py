@@ -105,15 +105,21 @@ def execute_transfer_plan(plan,archive_root,synthetic_root,events_path=None,reta
                         if not destination.is_file(): raise RuntimeError("current destination is unavailable")
                         if historical:
                             history=duplicate.get("historical_history")
-                            if not isinstance(history,dict) or not _historical_pixel_proof(source,history,hashes): raise RuntimeError("historical pixel/backup proof is no longer valid")
+                            if not isinstance(history,dict) or Path(history.get("destination_path","")).resolve()!=destination.resolve() or not _inside(destination, destinations[0]) or not _inside(history.get("backup_path",""), backup_root) or not _historical_pixel_proof(source,history,hashes): raise RuntimeError("historical pixel/backup proof is no longer valid")
+                            record["historical_destination_hash_sha256"],record["historical_destination_size_bytes"]=hashes.sha256_file(destination)
                         elif hashes.sha256_file(destination)!=(digest,size): raise RuntimeError("current destination does not match duplicate source bytes")
                         backup,backup_digest,backup_size=_verified_backup(source,backup_root,tx,record.get("correlation_id",uuid.uuid4().hex),hashes)
                         if (backup_digest,backup_size)!=(digest,size): raise RuntimeError("verified duplicate backup mismatch")
                         record["backup_evidence"]={"path":str(backup),"sha256":backup_digest,"size":backup_size};record["duplicate_cleanup"]={"destination_path":str(destination),"verified_sha256":digest,"backup_path":str(backup),"kind":"historical_pixel_verified" if historical else "current_byte_exact"}
+                        if hashes.sha256_file(backup)!=(digest,size): raise RuntimeError("new verified backup changed before pre-delete evidence")
+                        add(record,"started","verified backup recorded before source cleanup")
                         if hashes.sha256_file(source)!=(digest,size): raise RuntimeError("duplicate source changed after backup")
                         if historical:
-                            if not _historical_pixel_proof(source,history,hashes): raise RuntimeError("historical pixel proof changed before source removal")
+                            if Path(history.get("destination_path","")).resolve()!=destination.resolve() or not _historical_pixel_proof(source,history,hashes): raise RuntimeError("historical pixel proof changed before source removal")
+                            current_destination_hash,current_destination_size=hashes.sha256_file(destination)
+                            record["duplicate_cleanup"]["current_destination_hash_sha256"]=current_destination_hash;record["duplicate_cleanup"]["current_destination_size_bytes"]=current_destination_size
                         elif hashes.sha256_file(destination)!=(digest,size): raise RuntimeError("matched destination changed before source removal")
+                        if hashes.sha256_file(backup)!=(digest,size): raise RuntimeError("new backup changed before source removal")
                         source.unlink();add(record,"succeeded","duplicate source removed after destination and backup verification")
                     except Exception as exc:add(record,"failed",str(exc))
                     continue

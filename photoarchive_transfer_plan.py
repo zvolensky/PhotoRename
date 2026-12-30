@@ -133,20 +133,24 @@ def _full_event(operation_log,record,transaction_id,outcome="planned",reason=Non
     source=operation_log.FileEvidence(record.get("source_path"),None,record.get("transfer_hash_sha256"),record.get("transfer_size_bytes"),None if record.get("source_path") else "source unavailable")
     destination=operation_log.FileEvidence(record.get("destination_path") or record.get("proposed_filename"),None,record.get("transfer_hash_sha256") if outcome=="succeeded" else None,record.get("transfer_size_bytes") if outcome=="succeeded" else None,"not published" if outcome!="succeeded" else None)
     correlation_id=record["correlation_id"]
-    event=operation_log.OperationEvent(str(uuid.uuid4()),transaction_id,dt.datetime.now(dt.timezone.utc),"PhotoRename/transfer-plan",operation_log.OperationType.PROPOSE_NAME,operation_log.Outcome(outcome),source=source,destination=destination,evidence={"plan_only":True,"physical_transfer_occurred":False,"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"reason":reason})
+    capture_evidence=record.get("capture_evidence") or {}
+    event=operation_log.OperationEvent(str(uuid.uuid4()),transaction_id,dt.datetime.now(dt.timezone.utc),"PhotoRename/transfer-plan",operation_log.OperationType.PROPOSE_NAME,operation_log.Outcome(outcome),source=source,destination=destination,evidence={"plan_only":True,"physical_transfer_occurred":False,"postprocessing_hash_sha256":None,"correlation_id":correlation_id,"capture_evidence":capture_evidence,"estimated_date":bool(capture_evidence.get("creation_date_fallback")),"reason":reason})
     event.validate(); return {"schema_version":event.schema_version,"event_id":event.event_id,"transaction_id":event.transaction_id,"correlation_id":correlation_id,"recorded_at_utc":event.recorded_at_utc.isoformat(),"application":event.application,"operation_type":event.operation_type.value,"outcome":event.outcome.value,"source":{"path":source.observed_path,"sha256":source.sha256,"size":source.size},"destination":{"path":destination.observed_path,"sha256":destination.sha256,"size":destination.size,"unavailable_reason":destination.unavailable_reason},"evidence":dict(event.evidence)}
 
 def _normalized_pixels(path: Path):
     try:
         from PIL import Image, ImageOps
         with Image.open(path) as image:
-            normalized=ImageOps.exif_transpose(image).convert("RGB")
-            return normalized.size, normalized.tobytes()
-    except (OSError,ValueError,ImportError): return None
+            if getattr(image,"n_frames",1)!=1 or image.mode not in {"L","RGB","RGBA"}: return None
+            normalized=ImageOps.exif_transpose(image)
+            if normalized.mode not in {"L","RGB","RGBA"}: return None
+            return normalized.mode, normalized.size, normalized.tobytes()
+    except (OSError,ValueError,ImportError,TypeError): return None
 
 def _historical_pixel_proof(source: Path, history: dict[str,Any], hashes: Any) -> bool:
     if history.get("prior_operation_type")!="copy" or history.get("prior_outcome")!="succeeded" or not history.get("prior_event_id") or not history.get("prior_transaction_id") or not history.get("prior_correlation_id"): return False
-    backup=Path(history.get("backup_path","")); destination=Path(history.get("destination_path",""))
+    if not isinstance(history.get("backup_path"),str) or not history.get("backup_path") or not isinstance(history.get("destination_path"),str) or not history.get("destination_path"): return False
+    backup=Path(history["backup_path"]); destination=Path(history["destination_path"])
     if not backup.is_file() or not destination.is_file(): return False
     try:
         source_hash,source_size=hashes.sha256_file(source); backup_hash,backup_size=hashes.sha256_file(backup)

@@ -87,7 +87,7 @@ class TransferPlanTests(unittest.TestCase):
             with patch("photoarchive_transfer_plan._windows_creation_datetime",return_value=__import__("datetime").datetime(2026,12,29,23,59)):
                 normal=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive") if x["source_filename"]==item.name)
                 estimated=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive",allow_creation_fallback=True) if x["source_filename"]==item.name)
-            self.assertIn("uncertain_date_requires_review",normal["validation_results"]); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["estimated"],True); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["capture_date_claim"],False); self.assertEqual(estimated["destination_year"],2026)
+            self.assertIn("uncertain_date_requires_review",normal["validation_results"]); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["estimated"],True); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["capture_date_claim"],False); self.assertEqual(estimated["destination_year"],2026); self.assertEqual(estimated["operation_event"]["evidence"]["estimated_date"],True); self.assertIn("creation_date_fallback",estimated["operation_event"]["evidence"]["capture_evidence"])
             malformed=source/"IMG_20261340_250000.jpg"; malformed.write_bytes(b"bad")
             with patch("photoarchive_transfer_plan._windows_creation_datetime",return_value=__import__("datetime").datetime(2026,12,29,23,59)):
                 malformed_record=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive",allow_creation_fallback=True) if x["source_filename"]==malformed.name)
@@ -104,6 +104,15 @@ class TransferPlanTests(unittest.TestCase):
             digest,size=sha256_file(source); history={"source_hash_sha256":digest,"source_size_bytes":size,"backup_path":str(backup),"destination_path":str(destination),"post_tag_hash_sha256":None,"prior_operation_type":"copy","prior_outcome":"succeeded","prior_event_id":"event","prior_transaction_id":"tx","prior_correlation_id":"corr"}
             self.assertTrue(_historical_pixel_proof(source,history,hashes))
             altered.putpixel((0,0),(99,99,99)); altered.save(destination,pnginfo=info); self.assertFalse(_historical_pixel_proof(source,history,hashes))
+            self.assertFalse(_historical_pixel_proof(source,{**history,"backup_path":None},hashes)); self.assertFalse(_historical_pixel_proof(source,{**history,"destination_path":str(root/"missing.png")},hashes))
+
+    def test_historical_pixel_proof_rejects_palette_and_multiframe_formats(self):
+        from PIL import Image
+        from photoarchive_core import hashes
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/"source.png"; backup=root/"backup.png"; destination=root/"destination.png"; image=Image.new("P",(1,1)); image.putpixel((0,0),1); image.save(source); image.save(backup); image.save(destination)
+            digest,size=hashes.sha256_file(source); history={"source_hash_sha256":digest,"source_size_bytes":size,"backup_path":str(backup),"destination_path":str(destination),"prior_operation_type":"copy","prior_outcome":"succeeded","prior_event_id":"e","prior_transaction_id":"t","prior_correlation_id":"c"}
+            self.assertFalse(_historical_pixel_proof(source,history,hashes))
 
     def test_capture_evidence_does_not_treat_filesystem_time_as_capture(self):
         with tempfile.TemporaryDirectory() as temp:
