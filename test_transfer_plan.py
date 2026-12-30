@@ -1,9 +1,10 @@
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from photoarchive_transfer_plan import extract_capture_evidence, plan_transfer
+from photoarchive_transfer_plan import _historical_pixel_proof, extract_capture_evidence, plan_transfer
 
 
 def jpeg_with_datetime(value="2025:12:31 23:59:58"):
@@ -79,6 +80,26 @@ class TransferPlanTests(unittest.TestCase):
             (source/"unknown.jpg").write_bytes(b"identical"); (destination/"2025-12-001-UNK.jpg").write_bytes(b"identical")
             record=next(item for item in plan_transfer(str(source),str(archive),"synthetic-archive") if item["source_filename"]=="unknown.jpg")
             self.assertEqual(record["duplicate_content"]["kind"],"sha256_exact"); self.assertIn("2025\\2025-12-001-UNK.jpg",record["duplicate_content"]["matches"])
+
+    def test_creation_date_fallback_is_opt_in_estimated_and_lower_priority(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/"source"; archive=root/"archive"; source.mkdir(); self._folder(archive,2026); item=source/"social-export.jpg"; item.write_bytes(b"photo")
+            with patch("photoarchive_transfer_plan._windows_creation_datetime",return_value=__import__("datetime").datetime(2026,12,29,23,59)):
+                normal=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive") if x["source_filename"]==item.name)
+                estimated=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive",allow_creation_fallback=True) if x["source_filename"]==item.name)
+            self.assertIn("uncertain_date_requires_review",normal["validation_results"]); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["estimated"],True); self.assertEqual(estimated["capture_evidence"]["creation_date_fallback"]["capture_date_claim"],False); self.assertEqual(estimated["destination_year"],2026)
+
+    def test_historical_pixel_proof_accepts_metadata_only_change_and_rejects_pixel_change(self):
+        from PIL import Image, PngImagePlugin
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/"source.png"; backup=root/"backup.png"; destination=root/"destination.png"
+            pixels=[(10,20,30),(40,50,60)]; image=Image.new("RGB",(2,1)); image.putdata(pixels); image.save(source); image.save(backup)
+            altered=Image.new("RGB",(2,1)); altered.putdata(pixels); info=PngImagePlugin.PngInfo(); info.add_text("note","tagged"); altered.save(destination,pnginfo=info)
+            from photoarchive_core import hashes
+            from photoarchive_core.hashes import sha256_file
+            digest,size=sha256_file(source); history={"source_hash_sha256":digest,"source_size_bytes":size,"backup_path":str(backup),"destination_path":str(destination),"post_tag_hash_sha256":None}
+            self.assertTrue(_historical_pixel_proof(source,history,hashes))
+            altered.putpixel((0,0),(99,99,99)); altered.save(destination,pnginfo=info); self.assertFalse(_historical_pixel_proof(source,history,hashes))
 
     def test_capture_evidence_does_not_treat_filesystem_time_as_capture(self):
         with tempfile.TemporaryDirectory() as temp:

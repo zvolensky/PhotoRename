@@ -85,12 +85,19 @@ def _append_proposals(path: str, plan: list[dict[str, Any]]) -> None:
             _append(path, event)
 
 
-def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str, list[str]]:
+def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str, list[dict[str, Any]]]:
     """Use prior verified pre-tag hashes only when their destination remains in this archive."""
-    trusted: dict[str, list[str]] = {}
+    trusted: dict[str, list[dict[str, Any]]] = {}
     directory = Path(log_directory)
     if not directory.is_dir():
         return trusted
+    observations={}
+    for log in directory.glob("*.jsonl"):
+        try:
+            for line in log.read_text(encoding="utf-8").splitlines():
+                item=json.loads(line)
+                if item.get("operation_type")=="integrity_check": observations[item.get("correlation_id")]=item.get("evidence",{}).get("postprocessing_hash_sha256")
+        except (OSError, ValueError): continue
     for log in directory.glob("*.jsonl"):
         try:
             for line in log.read_text(encoding="utf-8").splitlines():
@@ -98,7 +105,8 @@ def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str,
                 digest = item.get("evidence", {}).get("verified_transfer_hash_sha256")
                 destination = item.get("destination", {}).get("path")
                 if item.get("outcome") == "succeeded" and isinstance(digest, str) and destination and _inside(destination, archive_root):
-                    trusted.setdefault(digest, []).append(destination)
+                    backup=item.get("evidence",{}).get("verified_backup") or {}
+                    trusted.setdefault(digest, []).append({"destination_path":destination,"backup_path":backup.get("path"),"source_hash_sha256":digest,"source_size_bytes":item.get("source",{}).get("size"),"post_tag_hash_sha256":observations.get(item.get("correlation_id"))})
         except (OSError, ValueError):
             continue
     return trusted
@@ -109,7 +117,8 @@ def prepare_daily_plan(config: dict[str, Any]) -> tuple[str, Path, list[dict[str
     transaction_id = str(uuid.uuid4())
     source_root, archive_root, video_root = config["source_root"], config["archive_root"], config["video_root"]
     trusted = _trusted_transfer_hashes(str(Path(config["operations_log"]).parent), archive_root)
-    plan = [record for record in plan_transfer(source_root, archive_root, config["archive_uuid"], transaction_id, trusted)
+    authorization=config.get("authorization",{})
+    plan = [record for record in plan_transfer(source_root, archive_root, config["archive_uuid"], transaction_id, trusted, bool(authorization.get("allow_creation_date_fallback",False)), bool(authorization.get("allow_historical_pixel_matches",False)))
             if Path(record.get("source_path", "")).suffix.casefold() not in VIDEO_EXTENSIONS]
     for record in plan:
         record["media_kind"] = "image"
@@ -242,6 +251,8 @@ def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> t
         shown="; ".join(str(item) for item in matches) if matches else str(duplicate.get("destination_path", "unavailable"))
         if kind == "sha256_exact_pre_tag_history":
             return "exact duplicate", f"historical verified transfer SHA-256 match at {shown}; current destination bytes are not established"
+        if kind == "sha256_exact_pre_tag_history_pixel_verified":
+            return "exact duplicate", f"historical match at {shown}; independently verified orientation-normalized pixels"
         if kind == "sha256_exact_incoming_batch":
             return "exact duplicate", f"identical file bytes (SHA-256) also in incoming batch: {shown}"
         return "exact duplicate", f"identical file bytes (SHA-256); matching archive path(s): {shown}"
@@ -342,7 +353,8 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
         record = by_correlation.get(event.get("correlation_id"), {})
         source = record.get("source_relative_path", Path(event["source"]["path"]).name)
         published = Path(event["destination"]["path"]).name
-        lines.append(f"- {source} -> {published}")
+        estimated=" (estimated Windows creation date; not capture evidence)" if record.get("capture_evidence",{}).get("creation_date_fallback") else ""
+        lines.append(f"- {source} -> {published}{estimated}")
     if not succeeded:
         lines.append("- none")
     if exceptions:

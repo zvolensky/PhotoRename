@@ -29,6 +29,17 @@ notification records. The verified transfer hash remains separate from the post-
 `simulate_verified_source_deletion` may be enabled only in a marked disposable pilot root with
 `allow_source_deletion: true`; it is how source cleanup is tested without touching production files.
 
+`allow_creation_date_fallback` is opt-in. When no DateTimeOriginal or supported filename date exists,
+the planner may use only the Windows birth/creation timestamp as an explicitly estimated external record;
+it never uses modification time, never calls the estimate capture evidence, and records the original
+timestamp and estimated provenance. Invalid, unavailable, future, or implausible timestamps remain deferred.
+
+`allow_historical_pixel_matches` is a separate conservative review policy. It requires a trusted prior
+successful transfer record, a physically present independently verified original backup, matching recorded
+source hash/size, and exact orientation-normalized RGB pixels for the current destination. Missing post-tag
+hashes cause a new integrity observation rather than fabrication. Historical matches remain retained by
+default and are not re-tagged or deleted by this release.
+
 ## Production configuration
 
 `transfer_production_config.example.json` documents the intended roots, established tagging
