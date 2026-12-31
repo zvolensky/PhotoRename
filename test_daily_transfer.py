@@ -56,8 +56,11 @@ class DailyTransferTests(unittest.TestCase):
                     self.assertTrue(smtp.started_tls)
                     self.assertEqual(smtp.login_values, ("fake-user", "fake-password"))
                     self.assertEqual(smtp.message["Subject"], "PhotoArchiveCore Daily Media Transfer [OK] [TEST]")
-                    self.assertIn("standalone SMTP transport test", smtp.message.get_content())
-                    self.assertIn("test-transaction", smtp.message.get_content())
+                    plain=smtp.message.get_body(preferencelist=("plain",)).get_content(); html_part=smtp.message.get_body(preferencelist=("html",)).get_content()
+                    self.assertIn("standalone SMTP transport test", plain)
+                    self.assertIn("test-transaction", plain)
+                    self.assertIn("PhotoArchiveCore Daily Media Transfer", html_part)
+                    self.assertIn("test-transaction", html_part)
 
     def test_operational_summary_is_concise_unique_and_status_precedence_is_correct(self):
         plan=[
@@ -78,7 +81,7 @@ class DailyTransferTests(unittest.TestCase):
         self.assertIn("exact duplicates 1; uncertain dates 1; collisions 1",body)
         self.assertIn("phone/IMG_20261215_080000.jpg -> image",body)
         self.assertIn("phone/VID_20261215_080100.mp4 -> video",body)
-        self.assertIn("failed.jpg - source changed",body)
+        self.assertIn("failed.jpg | integrity:",body); self.assertIn("source changed",body)
         self.assertNotIn("\"correlation_id\"",body)
 
     def test_operational_summary_marks_review_and_no_media_without_raw_json(self):
@@ -98,11 +101,11 @@ class DailyTransferTests(unittest.TestCase):
         summary={"transaction_id":"tx","events":[],"post_tag_observations":[]}
         status,body=render_operational_summary(summary,plan)
         self.assertEqual(status,"REVIEW REQUIRED")
-        self.assertIn("IMG_current.jpg - identical file bytes (SHA-256); matching archive path(s): 2026-12-001-15.jpg; 2026-12-002-15.jpg",body)
-        self.assertIn("IMG_historical.jpg - historical verified transfer SHA-256 match",body)
-        self.assertIn("current destination bytes are not established",body)
-        self.assertIn("unknown.jpg - no supported capture date",body)
-        self.assertIn("next: classify capture date, then re-plan",body)
+        self.assertIn("IMG_current.jpg",body); self.assertIn("identical file bytes; matching archive path(s): 2026-12-001-15.jpg; 2026-12-002-15.jpg",body)
+        self.assertIn("IMG_historical.jpg",body); self.assertIn("previously transferred; current archive verification is not established",body)
+        self.assertIn("current archive verification is not established",body)
+        self.assertIn("unknown.jpg | integrity:",body); self.assertIn("no supported capture date",body)
+        self.assertIn("Next: classify capture date, then re-plan",body)
         self.assertIn("backup: backup not verified",body)
 
     def test_duplicate_cleanup_is_not_face_tagged_and_is_not_counted_as_publication(self):

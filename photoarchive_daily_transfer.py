@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import html
 import shutil
 import smtplib
 import subprocess
@@ -280,12 +281,12 @@ def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> t
         duplicate=record["duplicate_content"]; kind=duplicate.get("kind", "duplicate"); matches=duplicate.get("matches", [])
         shown="; ".join(str(item) for item in matches) if matches else str(duplicate.get("destination_path", "unavailable"))
         if kind == "sha256_exact_pre_tag_history":
-            return "exact duplicate", f"historical verified transfer SHA-256 match at {shown}; current destination bytes are not established"
+            return "historical duplicate", f"previously transferred; current archive verification is not established at {shown}"
         if kind == "sha256_exact_pre_tag_history_pixel_verified":
-            return "exact duplicate", f"historical match at {shown}; independently verified orientation-normalized pixels"
+            return "historical duplicate", f"previously transferred; current archive pixels match at {shown}"
         if kind == "sha256_exact_incoming_batch":
-            return "exact duplicate", f"identical file bytes (SHA-256) also in incoming batch: {shown}"
-        return "exact duplicate", f"identical file bytes (SHA-256); matching archive path(s): {shown}"
+            return "incoming duplicate", f"identical file bytes also appear in the incoming batch: {shown}"
+        return "exact duplicate", f"identical file bytes; matching archive path(s): {shown}"
     if record.get("collision_warnings"):
         return "collision", "; ".join(record["collision_warnings"])
     validation = record.get("validation_results", [])
@@ -305,9 +306,9 @@ def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> t
 
 
 def _exception_action(category: str, reason: str) -> str:
-    if category == "exact duplicate" and "historical verified" in reason:
-        return "inspect current destination/post-tag hash and backup evidence; retain source"
-    if category == "exact duplicate":
+    if category == "historical duplicate":
+        return "verify current archive and backup before importing; retain source"
+    if category in {"exact duplicate", "incoming duplicate"}:
         return "review matching paths; retain source and do not delete an archive copy"
     if category == "uncertain date": return "classify capture date, then re-plan"
     if category == "prior rename candidate": return "compare source and candidate bytes locally; do not publish a second copy"
@@ -339,8 +340,8 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
     cleanup_authorized = summary.get("source_deletion") in {"production_verified_backup_then_cleanup", "simulated_verified_disposable_only"}
     cleanup_deleted = [event for event in succeeded if cleanup_authorized and event.get("evidence", {}).get("verified_backup") and not Path(event["source"]["path"]).exists()]
     cleanup_failures = [event for event in failed if cleanup_authorized and event.get("evidence", {}).get("verified_backup")]
-    categories = {"exact duplicate": 0, "uncertain date": 0, "collision": 0, "other": 0, "other failure": 0}
-    exceptions: list[str] = []
+    categories = {"exact duplicate": 0, "incoming duplicate": 0, "historical duplicate": 0, "uncertain date": 0, "collision": 0, "other": 0, "other failure": 0}
+    exception_items: list[dict[str,str]] = []
     observations={item.get("correlation_id"): item for item in summary.get("post_tag_observations", [])}
     for record in reviewed:
         terminal = terminals.get(record.get("correlation_id"))
@@ -352,11 +353,11 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
         backup="verified backup" if terminal and terminal.get("evidence", {}).get("verified_backup") else "backup not verified"
         observation=observations.get(record.get("correlation_id")); integrity="not applicable"
         if observation: integrity=observation.get("integrity_status", "observed; status unavailable")
-        exceptions.append(f"{source} - {reason} | integrity: {integrity}; backup: {backup} | next: {_exception_action(category, reason)}")
+        exception_items.append({"category":category,"source":source,"reason":reason,"integrity":integrity,"backup":backup,"action":_exception_action(category, reason)})
     tag_failed = [item for item in summary.get("post_tag_observations", []) if item.get("evidence", {}).get("face_tagging") != "completed"]
     tag_completed = len(summary.get("post_tag_observations", [])) - len(tag_failed)
     failures = bool(failed or tag_failed)
-    review_required = bool(exceptions)
+    review_required = bool(exception_items)
     if not plan and not succeeded and not failed:
         status = "NO MEDIA"
     elif failures:
@@ -379,7 +380,7 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
         f"Pictures copied: {len(pictures)}; videos copied: {len(videos)}; exact duplicates cleaned: {len(duplicate_cleaned)}",
         f"Verified originals backed up: {len([event for event in succeeded if event.get('evidence', {}).get('verified_backup')])}",
         f"Verified source deletions: {len(cleanup_deleted)}; cleanup failures: {len(cleanup_failures)}",
-        f"Deferred/review: {len(exceptions)} (exact duplicates {categories['exact duplicate']}; uncertain dates {categories['uncertain date']}; collisions {categories['collision']}; other {categories['other'] + categories['other failure']})",
+        f"Deferred/review: {len(exception_items)} (exact duplicates {categories['exact duplicate'] + categories['incoming duplicate'] + categories['historical duplicate']}; uncertain dates {categories['uncertain date']}; collisions {categories['collision']}; other {categories['other'] + categories['other failure']})",
         f"Face tagging: completed {tag_completed}; failed {len(tag_failed)}",
         "",
         "Completed files:",
@@ -392,11 +393,31 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
         lines.append(f"- {source} -> {published}{estimated}")
     if not succeeded:
         lines.append("- none")
-    if exceptions:
+    if exception_items:
         lines.extend(["", "Exceptions:"])
-        lines.extend(f"- {item}" for item in exceptions)
+        groups={}
+        for item in exception_items: groups.setdefault((item["category"],item["reason"],item["action"]),[]).append(item)
+        for (category,reason,action),items in groups.items():
+            lines.append(f"- {len(items)} retained: {reason}")
+            for item in items: lines.append(f"  {item['source']} | integrity: {item['integrity']}; backup: {item['backup']}")
+            lines.append(f"  Next: {action}")
     lines.extend(["", f"Transaction: {summary.get('transaction_id', 'unavailable')}", f"Plan: {summary.get('plan_path', 'unavailable')}", f"Operations log: {summary.get('operations_log', 'unavailable')}"])
     return status, "\n".join(lines)
+
+def _summary_html(status: str, plain: str) -> str:
+    color={"OK":"#18794e","REVIEW REQUIRED":"#9a6700","ERRORS":"#b42318","NO MEDIA":"#475467"}.get(status,"#475467")
+    escaped=html.escape(plain)
+    rows=[]
+    in_completed=False; in_exceptions=False
+    for line in plain.splitlines():
+        if line=="Completed files:": in_completed=True; in_exceptions=False; continue
+        if line=="Exceptions:": in_exceptions=True; in_completed=False; continue
+        if in_completed and line.startswith("- ") and " -> " in line:
+            source,target=line[2:].split(" -> ",1); rows.append(f"<tr><td>{html.escape(source)}</td><td>{html.escape(target)}</td></tr>")
+    table=("<table style='border-collapse:collapse;width:100%;margin:12px 0'>"
+           "<tr><th style='text-align:left;border-bottom:1px solid #d0d5dd;padding:6px'>Source</th><th style='text-align:left;border-bottom:1px solid #d0d5dd;padding:6px'>Published</th></tr>"+
+           ("".join(rows) if rows else "<tr><td colspan='2' style='padding:6px'>None</td></tr>")+"</table>")
+    return f"<html><body style='font-family:Segoe UI,Arial,sans-serif;color:#344054;line-height:1.45'><h2 style='color:{color}'>PhotoArchiveCore Daily Media Transfer — {html.escape(status)}</h2>{table}<pre style='white-space:pre-wrap;background:#f8f9fc;padding:12px;border-radius:6px'>{escaped}</pre></body></html>"
 
 
 def send_summary(summary: dict[str, Any], notification: dict[str, Any], plan: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -429,6 +450,7 @@ def send_summary(summary: dict[str, Any], notification: dict[str, Any], plan: li
     message["Subject"] = f"PhotoArchiveCore Daily Media Transfer [{status}]" + (" [TEST]" if is_test else "")
     preamble = "This is a standalone SMTP transport test only; no media workflow was run.\n\n" if is_test else ""
     message.set_content(preamble + body)
+    message.add_alternative(_summary_html(status, preamble + body), subtype="html")
     with smtplib.SMTP(settings["OPTIMUM_SMTP_HOST"], port, timeout=30) as smtp:
         smtp.starttls(); smtp.login(settings["OPTIMUM_USERNAME"], settings["OPTIMUM_PASSWORD"])
         smtp.send_message(message)
