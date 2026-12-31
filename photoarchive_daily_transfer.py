@@ -14,6 +14,7 @@ from typing import Any
 from photoarchive_shadow import _core
 from photoarchive_transfer_execute import _append, _prepare_log, execute_transfer_plan
 from photoarchive_transfer_plan import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, plan_transfer, write_transfer_plan
+from photoarchive_transfer_plan import _normalized_pixels
 
 
 class ProductionExecutionDisabled(RuntimeError):
@@ -96,7 +97,7 @@ def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str,
         try:
             for line in log.read_text(encoding="utf-8").splitlines():
                 item=json.loads(line)
-                if item.get("operation_type")=="integrity_check" and item.get("outcome")=="observed": observations.setdefault(item.get("correlation_id"),[]).append(item)
+                if item.get("operation_type")=="integrity_check" and item.get("outcome")=="observed" and item.get("evidence",{}).get("approved_current_integrity_observation") is True: observations.setdefault(item.get("correlation_id"),[]).append(item)
         except (OSError, ValueError): continue
     for log in directory.glob("*.jsonl"):
         try:
@@ -105,12 +106,39 @@ def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str,
                 digest = item.get("evidence", {}).get("verified_transfer_hash_sha256")
                 destination = item.get("destination", {}).get("path")
                 if item.get("operation_type") == "copy" and item.get("outcome") == "succeeded" and not item.get("evidence",{}).get("duplicate_cleanup") and isinstance(digest, str) and destination and _inside(destination, archive_root):
-                    backup=item.get("evidence",{}).get("verified_backup") or {}; related=[obs for obs in observations.get(item.get("correlation_id"),[]) if obs.get("parent_event_id")==item.get("event_id") and obs.get("destination",{}).get("path")==destination]
+                    backup=item.get("evidence",{}).get("verified_backup") or {}; related=[obs for obs in observations.get(item.get("correlation_id"),[]) if obs.get("parent_event_id")==item.get("event_id") and obs.get("destination",{}).get("path")==destination and obs.get("evidence",{}).get("original_success_event_id")==item.get("event_id") and obs.get("evidence",{}).get("original_backup_sha256")==digest and obs.get("evidence",{}).get("original_backup_size")==item.get("source",{}).get("size")]
                     post_hash=related[0].get("evidence",{}).get("postprocessing_hash_sha256") if len(related)==1 else None
                     trusted.setdefault(digest, []).append({"destination_path":destination,"backup_path":backup.get("path"),"source_hash_sha256":digest,"source_size_bytes":item.get("source",{}).get("size"),"post_tag_hash_sha256":post_hash,"prior_operation_type":item.get("operation_type"),"prior_outcome":item.get("outcome"),"prior_event_id":item.get("event_id"),"prior_transaction_id":item.get("transaction_id"),"prior_correlation_id":item.get("correlation_id")})
         except (OSError, ValueError):
             continue
     return trusted
+
+def build_current_integrity_observation(success_event: dict[str,Any], backup_path: str, approval_reference: str) -> dict[str,Any]:
+    """Build, but do not persist, an explicitly approved current-integrity observation."""
+    if success_event.get("operation_type")!="copy" or success_event.get("outcome")!="succeeded" or success_event.get("evidence",{}).get("duplicate_cleanup"): raise ValueError("only ordinary successful COPY events may be observed")
+    if not approval_reference or not isinstance(backup_path,str) or not backup_path: raise ValueError("approval reference and backup path are required")
+    destination=Path(success_event.get("destination",{}).get("path","")); backup=Path(backup_path)
+    if not destination.is_file() or not backup.is_file(): raise ValueError("current destination and original backup are required")
+    from photoarchive_core.hashes import sha256_file
+    backup_hash,backup_size=sha256_file(backup); current_hash,current_size=sha256_file(destination)
+    expected_hash=success_event.get("evidence",{}).get("verified_transfer_hash_sha256"); expected_size=success_event.get("source",{}).get("size")
+    if (backup_hash,backup_size)!=(expected_hash,expected_size): raise ValueError("original backup does not match recorded transfer evidence")
+    if _normalized_pixels(backup) is None or _normalized_pixels(backup)!=_normalized_pixels(destination): raise ValueError("current destination pixels do not match the independently backed-up original")
+    event_id=str(uuid.uuid4()); now=datetime.now(timezone.utc).isoformat()
+    return {"schema_version":"photoarchive.operation/v1","event_id":event_id,"transaction_id":success_event["transaction_id"],"correlation_id":success_event["correlation_id"],"parent_event_id":success_event["event_id"],"recorded_at_utc":now,"application":"PhotoRename/daily-transfer","operation_type":"integrity_check","outcome":"observed","integrity_status":"verified_current_observation","destination":{"path":str(destination),"sha256":current_hash,"size":current_size},"evidence":{"approved_current_integrity_observation":True,"approval_reference":approval_reference,"original_success_event_id":success_event["event_id"],"original_transaction_id":success_event["transaction_id"],"original_correlation_id":success_event["correlation_id"],"original_backup_path":str(backup),"original_backup_sha256":backup_hash,"original_backup_size":backup_size,"verified_transfer_hash_sha256":expected_hash,"postprocessing_hash_sha256":current_hash,"pixel_proof":"exact orientation-normalized supported single-frame pixels"}}
+
+def _prior_standalone_rename_candidates(log_directory: str) -> dict[str,list[str]]:
+    candidates={}; directory=Path(log_directory)
+    if not directory.is_dir(): return candidates
+    for log in directory.glob("*.jsonl"):
+        try:
+            for line in log.read_text(encoding="utf-8").splitlines():
+                item=json.loads(line)
+                if item.get("application")!="PhotoRename/standalone" or item.get("outcome")!="succeeded": continue
+                source=Path(item.get("source",{}).get("path","")).name; destination=item.get("destination",{}).get("path")
+                if source and destination: candidates.setdefault(source,[]).append(destination)
+        except (OSError,ValueError): continue
+    return candidates
 
 
 def prepare_daily_plan(config: dict[str, Any]) -> tuple[str, Path, list[dict[str, Any]]]:
@@ -118,8 +146,9 @@ def prepare_daily_plan(config: dict[str, Any]) -> tuple[str, Path, list[dict[str
     transaction_id = str(uuid.uuid4())
     source_root, archive_root, video_root = config["source_root"], config["archive_root"], config["video_root"]
     trusted = _trusted_transfer_hashes(str(Path(config["operations_log"]).parent), archive_root)
+    candidates=_prior_standalone_rename_candidates(str(Path(config["operations_log"]).parent))
     authorization=config.get("authorization",{})
-    plan = [record for record in plan_transfer(source_root, archive_root, config["archive_uuid"], transaction_id, trusted, bool(authorization.get("allow_creation_date_fallback",False)), bool(authorization.get("allow_historical_pixel_matches",False)))
+    plan = [record for record in plan_transfer(source_root, archive_root, config["archive_uuid"], transaction_id, trusted, bool(authorization.get("allow_creation_date_fallback",False)), bool(authorization.get("allow_historical_pixel_matches",False)), candidates, authorization.get("duplicate_scan_limit"))
             if Path(record.get("source_path", "")).suffix.casefold() not in VIDEO_EXTENSIONS]
     for record in plan:
         record["media_kind"] = "image"
@@ -262,6 +291,10 @@ def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> t
     validation = record.get("validation_results", [])
     if "uncertain_date_requires_review" in validation:
         return "uncertain date", "no supported capture date; classify the date before publication"
+    if "prior_standalone_rename_candidate_requires_review" in validation:
+        return "prior rename candidate", "a prior standalone rename exists at: " + "; ".join(record.get("prior_rename_candidates",[]))
+    if "archive_duplicate_scan_incomplete_requires_review" in validation:
+        return "other", record.get("duplicate_scan_evidence",{}).get("reason", "archive duplicate scan incomplete")
     if "quick_share_excluded" in validation:
         return "other", "Quick Share excluded"
     if terminal and terminal.get("outcome") == "failed":
@@ -277,6 +310,7 @@ def _exception_action(category: str, reason: str) -> str:
     if category == "exact duplicate":
         return "review matching paths; retain source and do not delete an archive copy"
     if category == "uncertain date": return "classify capture date, then re-plan"
+    if category == "prior rename candidate": return "compare source and candidate bytes locally; do not publish a second copy"
     if category == "collision": return "resolve destination collision without resequencing existing files"
     return "inspect the failed or deferred operation; source retained"
 

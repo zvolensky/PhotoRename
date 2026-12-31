@@ -81,6 +81,18 @@ class TransferPlanTests(unittest.TestCase):
             record=next(item for item in plan_transfer(str(source),str(archive),"synthetic-archive") if item["source_filename"]=="unknown.jpg")
             self.assertEqual(record["duplicate_content"]["kind"],"sha256_exact"); self.assertIn("2025\\2025-12-001-UNK.jpg",record["duplicate_content"]["matches"])
 
+    def test_unknown_source_with_prior_standalone_rename_candidate_is_deferred(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/"source"; archive=root/"archive"; source.mkdir(); self._folder(archive,2026); item=source/"Messenger_unknown.jpeg"; item.write_bytes(b"new")
+            record=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive",prior_rename_candidates={item.name:[str(archive/"2026"/"2026-12-047-23.jpeg")]}) if x["source_filename"]==item.name)
+            self.assertIn("prior_standalone_rename_candidate_requires_review",record["validation_results"]); self.assertIn("2026-12-047-23.jpeg",record["prior_rename_candidates"][0])
+
+    def test_duplicate_scan_is_complete_without_limit_and_explicitly_incomplete_with_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); source=root/"source"; archive=root/"archive"; source.mkdir(); self._folder(archive,2026); (source/"unknown.jpg").write_bytes(b"unknown")
+            (archive/"2026"/"other.jpg").write_bytes(b"other"); complete=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive") if x["source_filename"]=="unknown.jpg"); self.assertNotIn("archive_duplicate_scan_incomplete_requires_review",complete["validation_results"])
+            incomplete=next(x for x in plan_transfer(str(source),str(archive),"synthetic-archive",duplicate_scan_limit=0) if x["source_filename"]=="unknown.jpg"); self.assertIn("archive_duplicate_scan_incomplete_requires_review",incomplete["validation_results"])
+
     def test_creation_date_fallback_is_opt_in_estimated_and_lower_priority(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); source=root/"source"; archive=root/"archive"; source.mkdir(); self._folder(archive,2026); item=source/"social-export.jpg"; item.write_bytes(b"photo")

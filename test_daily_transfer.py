@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from photoarchive_daily_transfer import ProductionExecutionDisabled, _apply_unattended_policy, _require_unattended_capacity, render_operational_summary, run_face_tagging, send_summary
+from photoarchive_daily_transfer import ProductionExecutionDisabled, _apply_unattended_policy, _require_unattended_capacity, build_current_integrity_observation, render_operational_summary, run_face_tagging, send_summary
 from photoarchive_transfer_config import load_daily_config, plan_daily_transfer_config, run_daily_transfer_config
 from photoarchive_transfer_execute import MARKER
 
@@ -116,6 +116,17 @@ class DailyTransferTests(unittest.TestCase):
     def test_unattended_policy_approves_only_current_exact_duplicate_when_explicit(self):
         plan=[{"media_kind":"image","source_path":"source.jpg","destination_path":"archive.jpg","transfer_hash_sha256":"x","transfer_size_bytes":4,"duplicate_content":{"kind":"sha256_exact"},"collision_warnings":[],"validation_results":[]},{"media_kind":"image","source_path":"source2.jpg","destination_path":"archive2.jpg","transfer_hash_sha256":"x","transfer_size_bytes":4,"duplicate_content":{"kind":"sha256_exact_pre_tag_history"},"collision_warnings":[],"validation_results":[]}]
         _apply_unattended_policy(plan,True); self.assertTrue(plan[0]["execution_approved"]); self.assertFalse(plan[1]["execution_approved"])
+
+    def test_current_integrity_observation_requires_approved_parent_and_exact_pixels(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); backup=root/"backup.png"; destination=root/"destination.png"
+            from PIL import Image
+            image=Image.new("RGB",(1,1),(10,20,30)); image.save(backup); image.save(destination)
+            from photoarchive_core.hashes import sha256_file
+            digest,size=sha256_file(backup); success={"operation_type":"copy","outcome":"succeeded","event_id":"event","transaction_id":"tx","correlation_id":"corr","source":{"size":size},"destination":{"path":str(destination)},"evidence":{"verified_transfer_hash_sha256":digest}}
+            observation=build_current_integrity_observation(success,str(backup),"approval-1")
+            self.assertTrue(observation["evidence"]["approved_current_integrity_observation"]); self.assertEqual(observation["parent_event_id"],"event"); self.assertEqual(observation["destination"]["sha256"],sha256_file(destination)[0])
+            with self.assertRaises(ValueError): build_current_integrity_observation({**success,"evidence":{**success["evidence"],"duplicate_cleanup":{"kind":"current_byte_exact"}}},str(backup),"approval-1")
 
     def _config(self, root: Path, *, delete: bool, notification_path: Path) -> tuple[dict, Path]:
         source=root/"source";archive=root/"archive";videos=root/"videos";external=root/"external"

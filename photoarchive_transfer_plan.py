@@ -8,6 +8,7 @@ import subprocess
 import uuid
 import os
 import re
+import os
 from pathlib import Path
 from typing import Any
 from photoarchive_shadow import _core
@@ -115,18 +116,26 @@ def _year_inventory(root,year,archive_id,sequence,hashes):
     except OSError as exc:return None,{},f"destination inventory unavailable: {exc}",folder
     return inventory,digest_paths,"available",folder
 
-def _archive_duplicate_matches(root: Path, digest: str, size: int, limit: int = 10000) -> tuple[list[str],bool,str|None]:
+def _archive_duplicate_matches(root: Path, digest: str, size: int, limit: int|None = None) -> tuple[list[str],bool,str|None]:
     """Bounded read-only fallback for unknown-date exact-duplicate evidence."""
     matches=[]; scanned=0
+    errors=[]
+    def onerror(error): errors.append(str(error))
     try:
-        for item in sorted((path for path in root.rglob("*") if path.is_file()), key=lambda path: str(path).casefold()):
+        candidates=[]
+        for folder,_,names in os.walk(root,onerror=onerror):
+            for name in names: candidates.append(Path(folder)/name)
+        for item in sorted(candidates,key=lambda path:str(path).casefold()):
             scanned += 1
-            if scanned > limit: return [],False,"archive duplicate scan limit exceeded"
-            if item.stat().st_size != size: continue
-            candidate,_ = __import__("photoarchive_core.hashes", fromlist=["sha256_file"]).sha256_file(item)
-            if candidate == digest: matches.append(str(item.relative_to(root)))
+            if limit is not None and scanned > limit: return [],False,"archive duplicate scan limit exceeded"
+            try:
+                if item.stat().st_size != size: continue
+                candidate,_ = __import__("photoarchive_core.hashes", fromlist=["sha256_file"]).sha256_file(item)
+                if candidate == digest: matches.append(str(item.relative_to(root)))
+            except OSError as exc: errors.append(str(exc))
     except OSError as exc:
         return [],False,f"archive duplicate scan failed: {exc}"
+    if errors: return matches,False,"archive duplicate scan incomplete: " + "; ".join(errors[:3])
     return matches,True,None
 
 def _full_event(operation_log,record,transaction_id,outcome="planned",reason=None):
@@ -163,7 +172,7 @@ def _historical_pixel_proof(source: Path, history: dict[str,Any], hashes: Any) -
         return source_pixels==backup_pixels==destination_pixels
     except OSError: return False
 
-def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_id:str|None=None,trusted_transfer_hashes:dict[str,Any]|None=None,allow_creation_fallback:bool=False,allow_historical_pixel_matches:bool=False)->list[dict[str,Any]]:
+def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_id:str|None=None,trusted_transfer_hashes:dict[str,Any]|None=None,allow_creation_fallback:bool=False,allow_historical_pixel_matches:bool=False,prior_rename_candidates:dict[str,list[str]]|None=None,duplicate_scan_limit:int|None=None)->list[dict[str,Any]]:
     core,error=_core(); source,root=Path(source_folder),Path(archive_root)
     transaction_id=transaction_id or str(uuid.uuid4())
     try:uuid.UUID(transaction_id)
@@ -180,13 +189,15 @@ def plan_transfer(source_folder:str,archive_root:str,archive_id:str,transaction_
         if path.suffix.casefold() not in IMAGE_EXTENSIONS:record["validation_results"].append("unsupported_media_for_image_planning");results.append(record);continue
         digest,size=hashes.sha256_file(path);record["transfer_hash_sha256"]=digest;record["transfer_size_bytes"]=size; evidence=extract_capture_evidence(path,filenames);record["capture_evidence"]=evidence; historical=_historical(evidence,provenance)
         if historical is None:
+            if prior_rename_candidates and path.name.casefold() in {key.casefold() for key in prior_rename_candidates}:
+                candidate_key=next(key for key in prior_rename_candidates if key.casefold()==path.name.casefold()); record["prior_rename_candidates"]=sorted(prior_rename_candidates[candidate_key],key=str.casefold); record["validation_results"].append("prior_standalone_rename_candidate_requires_review"); results.append(record); continue
             if trusted_transfer_hashes and digest in trusted_transfer_hashes:
                 histories=trusted_transfer_hashes[digest] if isinstance(trusted_transfer_hashes[digest],list) else [trusted_transfer_hashes[digest]]
                 proof=allow_historical_pixel_matches and len(histories)==1 and any(_historical_pixel_proof(path,history,hashes) for history in histories if isinstance(history,dict))
                 matches=sorted([history.get("destination_path","") if isinstance(history,dict) else str(history) for history in histories],key=str.casefold)
                 kind="sha256_exact_pre_tag_history_pixel_verified" if proof else "sha256_exact_pre_tag_history"
                 record["duplicate_content"]={"destination_path":matches[0],"matches":matches,"kind":kind,"historical_pixel_verified":proof,"historical_history":histories[0] if proof and len(histories)==1 else None,"description":"current exact orientation-normalized pixels verified against independently backed-up original" if proof else "historical verified transfer hash; current bytes require integrity review"};record["destination_path"]=matches[0];record["validation_results"].append("duplicate_content_requires_review");results.append(record);continue
-            matches,complete,scan_reason=_archive_duplicate_matches(root,digest,size)
+            matches,complete,scan_reason=_archive_duplicate_matches(root,digest,size,duplicate_scan_limit)
             if not complete:
                 record["validation_results"].append("archive_duplicate_scan_incomplete_requires_review"); record["duplicate_scan_evidence"]={"complete":False,"reason":scan_reason}; results.append(record); continue
             if matches:
