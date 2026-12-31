@@ -86,7 +86,7 @@ def _append_proposals(path: str, plan: list[dict[str, Any]]) -> None:
             _append(path, event)
 
 
-def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str, list[dict[str, Any]]]:
+def _trusted_transfer_hashes(log_directory: str, archive_root: str, allow_current_observations: bool = False) -> dict[str, list[dict[str, Any]]]:
     """Use prior verified pre-tag hashes only when their destination remains in this archive."""
     trusted: dict[str, list[dict[str, Any]]] = {}
     directory = Path(log_directory)
@@ -97,7 +97,7 @@ def _trusted_transfer_hashes(log_directory: str, archive_root: str) -> dict[str,
         try:
             for line in log.read_text(encoding="utf-8").splitlines():
                 item=json.loads(line)
-                if item.get("operation_type")=="integrity_check" and item.get("outcome")=="observed" and item.get("evidence",{}).get("approved_current_integrity_observation") is True: observations.setdefault(item.get("correlation_id"),[]).append(item)
+                if allow_current_observations and item.get("operation_type")=="integrity_check" and item.get("outcome")=="observed" and item.get("evidence",{}).get("approved_current_integrity_observation") is True: observations.setdefault(item.get("correlation_id"),[]).append(item)
         except (OSError, ValueError): continue
     for log in directory.glob("*.jsonl"):
         try:
@@ -145,9 +145,9 @@ def prepare_daily_plan(config: dict[str, Any]) -> tuple[str, Path, list[dict[str
     """Create a transaction-specific, non-mutating plan for pilot or production review."""
     transaction_id = str(uuid.uuid4())
     source_root, archive_root, video_root = config["source_root"], config["archive_root"], config["video_root"]
-    trusted = _trusted_transfer_hashes(str(Path(config["operations_log"]).parent), archive_root)
-    candidates=_prior_standalone_rename_candidates(str(Path(config["operations_log"]).parent))
     authorization=config.get("authorization",{})
+    trusted = _trusted_transfer_hashes(str(Path(config["operations_log"]).parent), archive_root, bool(authorization.get("allow_approved_current_integrity_observations",False)))
+    candidates=_prior_standalone_rename_candidates(str(Path(config["operations_log"]).parent))
     plan = [record for record in plan_transfer(source_root, archive_root, config["archive_uuid"], transaction_id, trusted, bool(authorization.get("allow_creation_date_fallback",False)), bool(authorization.get("allow_historical_pixel_matches",False)), candidates, authorization.get("duplicate_scan_limit"))
             if Path(record.get("source_path", "")).suffix.casefold() not in VIDEO_EXTENSIONS]
     for record in plan:

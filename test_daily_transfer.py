@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from photoarchive_daily_transfer import ProductionExecutionDisabled, _apply_unattended_policy, _require_unattended_capacity, build_current_integrity_observation, render_operational_summary, run_face_tagging, send_summary
+from photoarchive_daily_transfer import ProductionExecutionDisabled, _apply_unattended_policy, _require_unattended_capacity, _trusted_transfer_hashes, build_current_integrity_observation, render_operational_summary, run_face_tagging, send_summary
 from photoarchive_transfer_config import load_daily_config, plan_daily_transfer_config, run_daily_transfer_config
 from photoarchive_transfer_execute import MARKER
 
@@ -127,6 +127,14 @@ class DailyTransferTests(unittest.TestCase):
             observation=build_current_integrity_observation(success,str(backup),"approval-1")
             self.assertTrue(observation["evidence"]["approved_current_integrity_observation"]); self.assertEqual(observation["parent_event_id"],"event"); self.assertEqual(observation["destination"]["sha256"],sha256_file(destination)[0])
             with self.assertRaises(ValueError): build_current_integrity_observation({**success,"evidence":{**success["evidence"],"duplicate_cleanup":{"kind":"current_byte_exact"}}},str(backup),"approval-1")
+
+    def test_approved_current_observation_is_separately_gated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); log=root/"ops.jsonl"; destination=root/"archive.jpg"; destination.write_bytes(b"x")
+            success={"operation_type":"copy","outcome":"succeeded","event_id":"e","transaction_id":"tx","correlation_id":"c","source":{"path":"source","sha256":"hash","size":1},"destination":{"path":str(destination)},"evidence":{"verified_transfer_hash_sha256":"hash","verified_backup":{"path":"backup"}}}
+            observation={"operation_type":"integrity_check","outcome":"observed","event_id":"i","parent_event_id":"e","correlation_id":"c","destination":{"path":str(destination)},"evidence":{"approved_current_integrity_observation":True,"original_success_event_id":"e","original_backup_sha256":"hash","original_backup_size":1,"postprocessing_hash_sha256":"current"}}
+            log.write_text(__import__("json").dumps(success)+"\n"+__import__("json").dumps(observation)+"\n",encoding="utf-8")
+            self.assertIsNone(_trusted_transfer_hashes(str(root),str(root),False)["hash"][0]["post_tag_hash_sha256"]); self.assertEqual(_trusted_transfer_hashes(str(root),str(root),True)["hash"][0]["post_tag_hash_sha256"],"current")
 
     def _config(self, root: Path, *, delete: bool, notification_path: Path) -> tuple[dict, Path]:
         source=root/"source";archive=root/"archive";videos=root/"videos";external=root/"external"
