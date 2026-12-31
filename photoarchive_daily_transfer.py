@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import html
+import ntpath
 import shutil
 import smtplib
 import subprocess
@@ -276,44 +277,92 @@ def _terminal_copy_events(events: list[dict[str, Any]]) -> dict[str, dict[str, A
     return terminal
 
 
-def _record_reason(record: dict[str, Any], terminal: dict[str, Any] | None) -> tuple[str, str]:
-    if record.get("duplicate_content"):
-        duplicate=record["duplicate_content"]; kind=duplicate.get("kind", "duplicate"); matches=duplicate.get("matches", [])
-        shown="; ".join(str(item) for item in matches) if matches else str(duplicate.get("destination_path", "unavailable"))
-        if kind == "sha256_exact_pre_tag_history":
-            return "historical duplicate", f"previously transferred; current archive verification is not established at {shown}"
-        if kind == "sha256_exact_pre_tag_history_pixel_verified":
-            return "historical duplicate", f"previously transferred; current archive pixels match at {shown}"
-        if kind == "sha256_exact_incoming_batch":
-            return "incoming duplicate", f"identical file bytes also appear in the incoming batch: {shown}"
-        return "exact duplicate", f"identical file bytes; matching archive path(s): {shown}"
-    if record.get("collision_warnings"):
-        return "collision", "; ".join(record["collision_warnings"])
-    validation = record.get("validation_results", [])
-    if "uncertain_date_requires_review" in validation:
-        return "uncertain date", "no supported capture date; classify the date before publication"
-    if "prior_standalone_rename_candidate_requires_review" in validation:
-        return "prior rename candidate", "a prior standalone rename exists at: " + "; ".join(record.get("prior_rename_candidates",[]))
-    if "archive_duplicate_scan_incomplete_requires_review" in validation:
-        return "other", record.get("duplicate_scan_evidence",{}).get("reason", "archive duplicate scan incomplete")
-    if "quick_share_excluded" in validation:
-        return "other", "Quick Share excluded"
+# Display text only. Transfer eligibility and cleanup policy are decided elsewhere.
+_REVIEW = {
+    "date": ("Capture date unavailable",
+             "PhotoRename could not determine when the photo was taken.",
+             "Confirm the date in PhotoRename. Treat the file creation date only as an estimate."),
+    "history": ("Previously transferred",
+                "These originals match earlier transfers. The current archive copies still need verification because face tagging may have changed the files.",
+                "Keep the originals until the current archive copies and backups are verified. Avoid importing them again."),
+    "pixels": ("Previously transferred with matching image content",
+               "The image matches the archived photo, but the file details may differ.",
+               "Check the backup and file details before removing the original."),
+    "archive": ("Exact archive matches", "The files match byte for byte.",
+                "Verify the backup before removing any source copy. Leave the archive copy in place."),
+    "incoming": ("Identical incoming files", "These files match within this batch.",
+                 "Choose one copy to import. Keep the others until the transfer and backup are verified."),
+    "candidate": ("Possible earlier rename", "A rename record points to a possible match.",
+                  "Compare the original with the listed file before importing another copy."),
+    "scan": ("Archive search incomplete", "The duplicate check could not finish.",
+             "Check archive access and retry the search before importing."),
+    "collision": ("Filename conflict", "A safe destination name could not be assigned.",
+                  "Review the proposed name in PhotoRename. Do not overwrite an existing file."),
+    "excluded": ("Quick Share excluded", "The daily transfer skips this folder.",
+                 "Move files you want to import to an included folder."),
+    "changed": ("Source changed during transfer", "The source changed after planning.",
+                "Wait for syncing to finish and retry the transfer."),
+    "failed": ("Transfer failed", "The transfer did not finish.",
+               "Check the source and destination before retrying."),
+    "cleanup": ("Source cleanup failed", "The original could not be removed safely.",
+                "Check the archive and backup before retrying cleanup."),
+    "other": ("Manual review needed", "The transfer could not be approved automatically.",
+              "Review the file in PhotoRename before importing it."),
+}
+
+
+def _review_row(record, terminal, cleanup_failed):
+    source = record.get("source_relative_path") or record.get("source_filename") or "Unknown file"
+    flags = record.get("validation_results") or []
+    duplicate = record.get("duplicate_content") or {}
+    matches = duplicate.get("matches") or [duplicate.get("destination_path") or record.get("destination_path")]
     if terminal and terminal.get("outcome") == "failed":
-        return "other failure", str(terminal.get("evidence", {}).get("reason") or "copy failed")
-    if not record.get("proposed_filename"):
-        return "other", "no safe publication proposal"
-    return "other", "requires review"
+        reason = str(terminal.get("evidence", {}).get("reason", "")).lower().replace("_", " ")
+        key = "changed" if "source changed" in reason else "cleanup" if cleanup_failed else "failed"
+    elif "prior_standalone_rename_candidate_requires_review" in flags:
+        key, matches = "candidate", record.get("prior_rename_candidates") or []
+    elif "archive_duplicate_scan_incomplete_requires_review" in flags:
+        key = "scan"
+    elif duplicate:
+        key = {
+            "sha256_exact_pre_tag_history": "history",
+            "sha256_exact_pre_tag_history_pixel_verified": "pixels",
+            "sha256_exact_incoming_batch": "incoming",
+            "sha256_exact": "archive",
+        }.get(duplicate.get("kind"), "other")
+    elif record.get("collision_warnings"):
+        key = "collision"
+    elif "uncertain_date_requires_review" in flags:
+        key = "date"
+        estimate = (record.get("capture_evidence") or {}).get("creation_date_fallback") or {}
+        if isinstance(estimate, dict) and estimate.get("local_timestamp"):
+            source += f" (estimated from file creation: {estimate['local_timestamp'][:10]})"
+    elif "quick_share_excluded" in flags:
+        key = "excluded"
+    else:
+        key = "other"
+    return key, (source, [str(m) for m in matches if m and (key != "incoming" or m != source)])
 
 
-def _exception_action(category: str, reason: str) -> str:
-    if category == "historical duplicate":
-        return "verify current archive and backup before importing; retain source"
-    if category in {"exact duplicate", "incoming duplicate"}:
-        return "review matching paths; retain source and do not delete an archive copy"
-    if category == "uncertain date": return "classify capture date, then re-plan"
-    if category == "prior rename candidate": return "compare source and candidate bytes locally; do not publish a second copy"
-    if category == "collision": return "resolve destination collision without resequencing existing files"
-    return "inspect the failed or deferred operation; source retained"
+def _review_table(key, items):
+    column = {"incoming": "Other incoming file", "candidate": "Possible match",
+              "history": "Recorded archive file", "pixels": "Archived file",
+              "archive": "Archived file"}.get(key)
+    if not column:
+        return "", ("Source file",), [(source,) for source, _ in items]
+    folders = {ntpath.dirname(path) for _, paths in items for path in paths}
+    folder = next(iter(folders)) if len(folders) == 1 and key != "incoming" else ""
+    rows = [(source, "; ".join(ntpath.basename(p) if folder else p for p in paths) or "Unavailable")
+            for source, paths in items]
+    return folder, ("Source file", column), rows
+
+
+def _mail_table(headers, rows):
+    style = "text-align:left;padding:8px;border-bottom:1px solid #ddd;overflow-wrap:anywhere;word-break:break-word"
+    def row(tag, values):
+        return "<tr>" + "".join(f'<{tag} style="{style}">{html.escape(v)}</{tag}>' for v in values) + "</tr>"
+    return ('<table style="width:100%;table-layout:fixed;border-collapse:collapse">'
+            + row("th", headers) + "".join(row("td", values) for values in rows) + "</table>")
 
 
 def _display_time(value: str | None) -> str:
@@ -326,7 +375,12 @@ def _display_time(value: str | None) -> str:
 
 
 def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any]] | None = None) -> tuple[str, str]:
-    """Create a concise, non-sensitive mail body from unique file-level outcomes."""
+    status, text, _ = _render_mail(summary, plan)
+    return status, text
+
+
+def _render_mail(summary, plan):
+    """Render both email formats from the same grouped records."""
     plan = plan or []
     terminals = _terminal_copy_events(summary.get("events", []))
     by_correlation = {record.get("correlation_id"): record for record in plan if record.get("correlation_id")}
@@ -340,24 +394,17 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
     cleanup_authorized = summary.get("source_deletion") in {"production_verified_backup_then_cleanup", "simulated_verified_disposable_only"}
     cleanup_deleted = [event for event in succeeded if cleanup_authorized and event.get("evidence", {}).get("verified_backup") and not Path(event["source"]["path"]).exists()]
     cleanup_failures = [event for event in failed if cleanup_authorized and event.get("evidence", {}).get("verified_backup")]
-    categories = {"exact duplicate": 0, "incoming duplicate": 0, "historical duplicate": 0, "uncertain date": 0, "collision": 0, "other": 0, "other failure": 0}
-    exception_items: list[dict[str,str]] = []
-    observations={item.get("correlation_id"): item for item in summary.get("post_tag_observations", [])}
+    groups = {}
     for record in reviewed:
         terminal = terminals.get(record.get("correlation_id"))
-        if terminal and terminal.get("outcome") == "succeeded":
-            continue
-        category, reason = _record_reason(record, terminal)
-        categories[category] += 1
-        source=record.get('source_relative_path', record.get('source_filename', 'unknown'))
-        backup="verified backup" if terminal and terminal.get("evidence", {}).get("verified_backup") else "backup not verified"
-        observation=observations.get(record.get("correlation_id")); integrity="not applicable"
-        if observation: integrity=observation.get("integrity_status", "observed; status unavailable")
-        exception_items.append({"category":category,"source":source,"reason":reason,"integrity":integrity,"backup":backup,"action":_exception_action(category, reason)})
+        key, row = _review_row(record, terminal, terminal in cleanup_failures)
+        groups.setdefault(key, []).append(row)
+    deferred = sum(1 for record in reviewed
+                   if terminals.get(record.get("correlation_id"), {}).get("outcome") != "failed")
     tag_failed = [item for item in summary.get("post_tag_observations", []) if item.get("evidence", {}).get("face_tagging") != "completed"]
     tag_completed = len(summary.get("post_tag_observations", [])) - len(tag_failed)
     failures = bool(failed or tag_failed)
-    review_required = bool(exception_items)
+    review_required = bool(groups)
     if not plan and not succeeded and not failed:
         status = "NO MEDIA"
     elif failures:
@@ -376,53 +423,62 @@ def render_operational_summary(summary: dict[str, Any], plan: list[dict[str, Any
         f"PhotoArchiveCore Daily Media Transfer [{status}]",
         f"Started: {_display_time(started)}",
         f"Completed: {_display_time(finished)} (elapsed {elapsed})",
-        f"Discovered: {len(plan)}; eligible: {len(succeeded) + len(failed)}",
+        f"Discovered: {len(plan)}; attempted: {len(succeeded) + len(failed)}",
         f"Pictures copied: {len(pictures)}; videos copied: {len(videos)}; exact duplicates cleaned: {len(duplicate_cleaned)}",
         f"Verified originals backed up: {len([event for event in succeeded if event.get('evidence', {}).get('verified_backup')])}",
         f"Verified source deletions: {len(cleanup_deleted)}; cleanup failures: {len(cleanup_failures)}",
-        f"Deferred/review: {len(exception_items)} (exact duplicates {categories['exact duplicate'] + categories['incoming duplicate'] + categories['historical duplicate']}; uncertain dates {categories['uncertain date']}; collisions {categories['collision']}; other {categories['other'] + categories['other failure']})",
+        f"Deferred for review: {deferred}; transfer failures: {len(failed) - len(cleanup_failures)}",
         f"Face tagging: completed {tag_completed}; failed {len(tag_failed)}",
-        "",
-        "Completed files:",
     ]
+    color = {"OK": "#18794e", "REVIEW REQUIRED": "#9a6700", "ERRORS": "#b42318", "NO MEDIA": "#475467"}[status]
+    parts = ['<html><body style="font-family:Segoe UI,Arial,sans-serif;color:#344054;line-height:1.45;overflow-wrap:anywhere">',
+             f'<h2 style="color:{color}">{html.escape(lines[0])}</h2>',
+             "<p>" + "<br>".join(html.escape(line) for line in lines[1:]) + "</p>"]
+    if summary.get("notification_test"):
+        disclaimer = "This is a standalone SMTP transport test only. No media workflow was run."
+        lines.insert(0, disclaimer)
+        parts.insert(1, f"<p><strong>{disclaimer}</strong></p>")
+    completed = []
     for event in sorted(published_succeeded, key=lambda item: (item.get("source", {}).get("path", "").casefold(), item.get("correlation_id", ""))):
         record = by_correlation.get(event.get("correlation_id"), {})
         source = record.get("source_relative_path", Path(event["source"]["path"]).name)
-        published = Path(event["destination"]["path"]).name
-        estimated=" (estimated Windows creation date; not capture evidence)" if record.get("capture_evidence",{}).get("creation_date_fallback") else ""
-        lines.append(f"- {source} -> {published}{estimated}")
-    if not succeeded:
+        published = ntpath.basename(event["destination"]["path"])
+        estimated = " (date estimated from file creation)" if (record.get("capture_evidence") or {}).get("creation_date_fallback") else ""
+        completed.append((source, published + estimated))
+    lines.extend(["", "Completed files:"])
+    parts.append("<h3>Completed files</h3>")
+    if completed:
+        lines.extend(f"- {source} -> {target}" for source, target in completed)
+        parts.append(_mail_table(("Source file", "Published file"), completed))
+    else:
         lines.append("- none")
-    if exception_items:
-        lines.extend(["", "Exceptions:"])
-        groups={}
-        for item in exception_items: groups.setdefault((item["category"],item["reason"],item["action"]),[]).append(item)
-        for (category,reason,action),items in groups.items():
-            lines.append(f"- {len(items)} retained: {reason}")
-            for item in items: lines.append(f"  {item['source']} | integrity: {item['integrity']}; backup: {item['backup']}")
-            lines.append(f"  Next: {action}")
-    lines.extend(["", f"Transaction: {summary.get('transaction_id', 'unavailable')}", f"Plan: {summary.get('plan_path', 'unavailable')}", f"Operations log: {summary.get('operations_log', 'unavailable')}"])
-    return status, "\n".join(lines)
-
-def _summary_html(status: str, plain: str) -> str:
-    color={"OK":"#18794e","REVIEW REQUIRED":"#9a6700","ERRORS":"#b42318","NO MEDIA":"#475467"}.get(status,"#475467")
-    escaped=html.escape(plain)
-    rows=[]
-    in_completed=False; in_exceptions=False
-    for line in plain.splitlines():
-        if line=="Completed files:": in_completed=True; in_exceptions=False; continue
-        if line=="Exceptions:": in_exceptions=True; in_completed=False; continue
-        if in_completed and line.startswith("- ") and " -> " in line:
-            source,target=line[2:].split(" -> ",1); rows.append(f"<tr><td>{html.escape(source)}</td><td>{html.escape(target)}</td></tr>")
-    table=("<table style='border-collapse:collapse;width:100%;margin:12px 0'>"
-           "<tr><th style='text-align:left;border-bottom:1px solid #d0d5dd;padding:6px'>Source</th><th style='text-align:left;border-bottom:1px solid #d0d5dd;padding:6px'>Published</th></tr>"+
-           ("".join(rows) if rows else "<tr><td colspan='2' style='padding:6px'>None</td></tr>")+"</table>")
-    return f"<html><body style='font-family:Segoe UI,Arial,sans-serif;color:#344054;line-height:1.45'><h2 style='color:{color}'>PhotoArchiveCore Daily Media Transfer — {html.escape(status)}</h2>{table}<pre style='white-space:pre-wrap;background:#f8f9fc;padding:12px;border-radius:6px'>{escaped}</pre></body></html>"
+        parts.append("<p>None</p>")
+    if groups:
+        heading = f"Exceptions ({len(reviewed)})"
+        lines.extend(["", heading])
+        parts.append(f"<h2>{heading}</h2>")
+    for key, items in groups.items():
+        title, why, action = _REVIEW[key]
+        heading = f"{title} ({len(items)})"
+        folder, headers, rows = _review_table(key, items)
+        lines.extend(["", heading, why])
+        parts.append(f'<h3 style="color:{color}">{heading}</h3><p>{why}</p>')
+        if folder:
+            label = f"Archive folder: {folder}"
+            lines.append(label)
+            parts.append(f"<p>{html.escape(label)}</p>")
+        if len(headers) > 1:
+            lines.append(" -> ".join(headers))
+        lines.extend("- " + " -> ".join(row) for row in rows)
+        lines.append(f"Next step: {action}")
+        parts.extend([_mail_table(headers, rows), f"<p><strong>Next step</strong> — {action}</p>"])
+    parts.append("</body></html>")
+    return status, "\n".join(lines), "".join(parts)
 
 
 def send_summary(summary: dict[str, Any], notification: dict[str, Any], plan: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Send a concise operational summary; detailed JSON remains in external audit records."""
-    status, body = render_operational_summary(summary, plan)
+    status, body, markup = _render_mail(summary, plan)
     mode = notification.get("mode", "simulated")
     if mode == "simulated":
         target = Path(notification["output_path"]); target.parent.mkdir(parents=True, exist_ok=True)
@@ -448,9 +504,8 @@ def send_summary(summary: dict[str, Any], notification: dict[str, Any], plan: li
     message["From"] = notification["from"]
     message["To"] = notification["to"]
     message["Subject"] = f"PhotoArchiveCore Daily Media Transfer [{status}]" + (" [TEST]" if is_test else "")
-    preamble = "This is a standalone SMTP transport test only; no media workflow was run.\n\n" if is_test else ""
-    message.set_content(preamble + body)
-    message.add_alternative(_summary_html(status, preamble + body), subtype="html")
+    message.set_content(body)
+    message.add_alternative(markup, subtype="html")
     with smtplib.SMTP(settings["OPTIMUM_SMTP_HOST"], port, timeout=30) as smtp:
         smtp.starttls(); smtp.login(settings["OPTIMUM_USERNAME"], settings["OPTIMUM_PASSWORD"])
         smtp.send_message(message)
