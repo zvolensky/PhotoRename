@@ -56,8 +56,13 @@ class DailyTransferTests(unittest.TestCase):
                     self.assertTrue(smtp.started_tls)
                     self.assertEqual(smtp.login_values, ("fake-user", "fake-password"))
                     self.assertEqual(smtp.message["Subject"], "PhotoArchiveCore Daily Media Transfer [OK] [TEST]")
-                    self.assertIn("standalone SMTP transport test", smtp.message.get_content())
-                    self.assertIn("test-transaction", smtp.message.get_content())
+                    plain = smtp.message.get_body(preferencelist=("plain",)).get_content()
+                    html_part = smtp.message.get_body(preferencelist=("html",)).get_content()
+                    self.assertIn("standalone SMTP transport test", plain)
+                    self.assertNotIn("test-transaction", plain)
+                    self.assertIn("PhotoArchiveCore Daily Media Transfer", html_part)
+                    self.assertNotIn("test-transaction", html_part)
+                    self.assertIn("standalone SMTP transport test", html_part)
 
     def test_operational_summary_is_concise_unique_and_status_precedence_is_correct(self):
         plan=[
@@ -75,17 +80,20 @@ class DailyTransferTests(unittest.TestCase):
         self.assertEqual(status,"ERRORS")
         self.assertIn("Pictures copied: 1; videos copied: 1",body)
         self.assertIn("Verified originals backed up: 2",body)
-        self.assertIn("exact duplicates 1; uncertain dates 1; collisions 1",body)
+        self.assertIn("Deferred for review: 3", body)
+        for label in ("Exact archive matches", "Capture date unavailable", "Filename conflict"):
+            self.assertIn(label + " (1)", body)
         self.assertIn("phone/IMG_20261215_080000.jpg -> image",body)
         self.assertIn("phone/VID_20261215_080100.mp4 -> video",body)
-        self.assertIn("failed.jpg - source changed",body)
+        self.assertIn("Source changed during transfer (1)", body)
+        self.assertIn("- failed.jpg", body)
         self.assertNotIn("\"correlation_id\"",body)
 
     def test_operational_summary_marks_review_and_no_media_without_raw_json(self):
         review_status,review=render_operational_summary({"transaction_id":"review","events":[],"post_tag_observations":[]},[{"correlation_id":"u","source_relative_path":"unknown.jpg","validation_results":["uncertain_date_requires_review"]}])
         empty_status,empty=render_operational_summary({"transaction_id":"empty","events":[],"post_tag_observations":[]},[])
         self.assertEqual(review_status,"REVIEW REQUIRED")
-        self.assertIn("uncertain dates 1",review)
+        self.assertIn("Capture date unavailable (1)", review)
         self.assertEqual(empty_status,"NO MEDIA")
         self.assertIn("Completed files:\n- none",empty)
 
@@ -98,12 +106,42 @@ class DailyTransferTests(unittest.TestCase):
         summary={"transaction_id":"tx","events":[],"post_tag_observations":[]}
         status,body=render_operational_summary(summary,plan)
         self.assertEqual(status,"REVIEW REQUIRED")
-        self.assertIn("IMG_current.jpg - identical file bytes (SHA-256); matching archive path(s): 2026-12-001-15.jpg; 2026-12-002-15.jpg",body)
-        self.assertIn("IMG_historical.jpg - historical verified transfer SHA-256 match",body)
-        self.assertIn("current destination bytes are not established",body)
-        self.assertIn("unknown.jpg - no supported capture date",body)
-        self.assertIn("next: classify capture date, then re-plan",body)
-        self.assertIn("backup: backup not verified",body)
+        self.assertIn("IMG_current.jpg -> 2026-12-001-15.jpg; 2026-12-002-15.jpg", body)
+        self.assertIn("IMG_historical.jpg -> 2026-12-003-15.jpg", body)
+        self.assertIn("Previously transferred (1)", body)
+        self.assertIn("unknown.jpg", body)
+        self.assertIn("Confirm the date in PhotoRename", body)
+        self.assertIn("backups are verified", body)
+
+    def test_grouped_exceptions_in_both_mail_parts(self):
+        folder = r"C:\Archive\2026"
+        plan = [{"source_relative_path": "chat/one&two.jpeg", "validation_results": ["uncertain_date_requires_review"]}]
+        for i in range(3):
+            plan.append({"source_relative_path": f"phone/file{i}.jpg", "duplicate_content": {"kind": "sha256_exact_pre_tag_history", "matches": [folder + rf"\image{i}.jpg"]}})
+        summary = {"transaction_id": "hidden-id", "plan_path": "hidden.json", "operations_log": "hidden.jsonl", "events": []}
+        with tempfile.TemporaryDirectory() as temp, patch("photoarchive_daily_transfer.smtplib.SMTP") as smtp:
+            credentials = Path(temp) / "smtp.env"
+            credentials.write_text("OPTIMUM_SMTP_HOST=example.test\nOPTIMUM_SMTP_PORT=587\nOPTIMUM_USERNAME=user\nOPTIMUM_PASSWORD=dummy\n")
+            send_summary(summary, {"mode": "smtp", "credentials_path": str(credentials), "from": "from@example.test", "to": "to@example.test"}, plan)
+            message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual(message.get_content_type(), "multipart/alternative")
+        plain, markup = [part.get_content() for part in message.iter_parts()]
+        for body in (plain, markup):
+            for label in ("Exceptions (4)", "Capture date unavailable (1)", "Previously transferred (3)", folder):
+                self.assertEqual(body.count(label), 1)
+            self.assertNotIn("hidden", body)
+            for i in range(3):
+                self.assertEqual(body.count(f"file{i}.jpg"), 1)
+                self.assertEqual(body.count(f"image{i}.jpg"), 1)
+        self.assertIn("one&amp;two.jpeg", markup)
+
+    def test_candidate_and_scan_are_distinct_from_duplicates(self):
+        plan = [{"source_filename": "a.jpg", "prior_rename_candidates": ["possible.jpg"], "validation_results": ["prior_standalone_rename_candidate_requires_review"]}, {"source_filename": "b.jpg", "validation_results": ["archive_duplicate_scan_incomplete_requires_review"]}]
+        status, body = render_operational_summary({}, plan)
+        self.assertEqual(status, "REVIEW REQUIRED")
+        self.assertIn("a.jpg -> possible.jpg", body)
+        self.assertIn("Archive search incomplete", body)
+        self.assertNotIn("Exact archive matches", body)
 
     def test_duplicate_cleanup_is_not_face_tagged_and_is_not_counted_as_publication(self):
         with tempfile.TemporaryDirectory() as temp:
